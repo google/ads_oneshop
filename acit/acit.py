@@ -15,7 +15,7 @@
 
 import os
 import sys
-from typing import Set
+from typing import Sequence, Set
 
 from absl import app
 from absl import flags
@@ -44,6 +44,10 @@ if sys.version_info < (3, 9, 0):
 ADS_API_VERSION = 'v22'
 
 _OAUTH_TOKEN_ENDPOINT = 'https://oauth2.googleapis.com/token'
+
+# OAuth scopes requested when falling back to Application Default Credentials.
+_ADS_SCOPES = ('https://www.googleapis.com/auth/adwords',)
+_MERCHANT_SCOPES = ('https://www.googleapis.com/auth/content',)
 
 _CUSTOMER_IDS = flags.DEFINE_multi_string(
     'customer_id',
@@ -255,13 +259,29 @@ _ACIT_MC_OUTPUT_DIR = flags.DEFINE_string(
 # matching existing permissions.
 
 
-def _get_credentials() -> credentials.Credentials:
+def _get_credentials(scopes: Sequence[str]) -> credentials.Credentials:
+  """Returns OAuth user credentials if configured, otherwise ADC.
+
+  Args:
+    scopes: The OAuth scopes to request when falling back to Application
+      Default Credentials (ADC). These must be explicit: on Cloud Run and
+      Compute Engine, google-auth >= 2.48 replaces a client library's default
+      scopes with the metadata server's scopes (cloud-platform), which the
+      Google Ads and Merchant APIs reject. Ignored for OAuth refresh tokens,
+      whose scopes are fixed when the token is granted.
+
+  Returns:
+    The credentials to use for API requests.
+  """
   refresh_token = os.environ.get('GOOGLE_ADS_REFRESH_TOKEN', '').strip()
   client_id = os.environ.get('GOOGLE_ADS_CLIENT_ID', '').strip()
   client_secret = os.environ.get('GOOGLE_ADS_CLIENT_SECRET', '').strip()
   if not (refresh_token and client_id and client_secret):
-    logging.info('Using application default credentials')
-    creds, _ = auth.default()
+    logging.info(
+        'Using application default credentials with scopes: %s',
+        ', '.join(scopes),
+    )
+    creds, _ = auth.default(scopes=list(scopes))
     assert isinstance(creds, credentials.Credentials)
     return creds
   else:
@@ -296,11 +316,13 @@ def _parse_login_customer_ids(customer_ids: list[str]) -> list[tuple[str, str]]:
 
 
 def main(_):
-  creds = _get_credentials()
+  # Separate credentials so each API is only granted the scope it needs.
+  ads_creds = _get_credentials(_ADS_SCOPES)
+  mc_creds = _get_credentials(_MERCHANT_SCOPES)
   developer_token = os.environ.get('GOOGLE_ADS_DEVELOPER_TOKEN')
   if _VALIDATE_ONLY.value:
     ads_client = client.GoogleAdsClient(
-        credentials=creds,
+        credentials=ads_creds,
         developer_token=developer_token,
         version=ADS_API_VERSION,
     )
@@ -349,7 +371,7 @@ def main(_):
   ):
     logging.info('Processing Customer ID %s', customer_id)
     ads_client = client.GoogleAdsClient(
-        credentials=creds,
+        credentials=ads_creds,
         developer_token=developer_token,
         version=ADS_API_VERSION,
     )
@@ -388,7 +410,7 @@ def main(_):
   # Merchant API v1 Accounts service.
   aggregator_ids, standalone_ids, leaf_to_parent = (
       merchant_accounts.download_accounts(
-          creds, input_ids, mc_path, max_workers=_MC_MAX_WORKERS.value)
+          mc_creds, input_ids, mc_path, max_workers=_MC_MAX_WORKERS.value)
   )
   # All leaf (sub-) accounts we will actually process for product-level data.
   leaf_ids: Set[str] = set(leaf_to_parent)
@@ -397,29 +419,49 @@ def main(_):
 
   # Download products data for all accessible leaf and standalone accounts.
   merchant_products.download_products(
-      creds, product_account_ids, mc_path, max_workers=_MC_MAX_WORKERS.value)
+      mc_creds, product_account_ids, mc_path, max_workers=_MC_MAX_WORKERS.value)
 
   # Fetch LIA / omnichannel settings directly for each sub-account
 
   if _ADMIN_RIGHTS.value:
     merchant_lia.download_omnichannel_settings(
-        creds, product_account_ids, mc_path, max_workers=_MC_MAX_WORKERS.value)
+        mc_creds,
+        product_account_ids,
+        mc_path,
+        max_workers=_MC_MAX_WORKERS.value,
+    )
 
   # Fetch shipping settings directly for each sub-account (admin-gated).
   if _ADMIN_RIGHTS.value:
     merchant_shipping.download_shipping_settings(
-        creds, product_account_ids, mc_path, max_workers=_MC_MAX_WORKERS.value)
+        mc_creds,
+        product_account_ids,
+        mc_path,
+        max_workers=_MC_MAX_WORKERS.value,
+    )
     merchant_programs.download_programs(
-        creds, product_account_ids, mc_path, max_workers=_MC_MAX_WORKERS.value
+        mc_creds,
+        product_account_ids,
+        mc_path,
+        max_workers=_MC_MAX_WORKERS.value,
     )
     merchant_returns.download_returns(
-        creds, product_account_ids, mc_path, max_workers=_MC_MAX_WORKERS.value
+        mc_creds,
+        product_account_ids,
+        mc_path,
+        max_workers=_MC_MAX_WORKERS.value,
     )
     merchant_promotions.download_promotions(
-        creds, product_account_ids, mc_path, max_workers=_MC_MAX_WORKERS.value
+        mc_creds,
+        product_account_ids,
+        mc_path,
+        max_workers=_MC_MAX_WORKERS.value,
     )
     merchant_reports.download_reports(
-        creds, product_account_ids, mc_path, max_workers=_MC_MAX_WORKERS.value
+        mc_creds,
+        product_account_ids,
+        mc_path,
+        max_workers=_MC_MAX_WORKERS.value,
     )
 
   unprocessed = input_ids - (leaf_ids | standalone_ids | aggregator_ids)
