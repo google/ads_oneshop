@@ -111,6 +111,30 @@ class CreateBaseTablesTest(absltest.TestCase):
 
       util.assert_that(in_stock, _check)
 
+  def test_read_google_ads_rows_allows_missing_files(self):
+    source_dir = self.create_tempdir().full_path
+    with test_pipeline.TestPipeline() as p:
+      rows = p | create_base_tables._read_google_ads_rows(
+          'Campaign Settings', f'{source_dir}/ads/*/campaign/*.jsonlines'
+      )
+      util.assert_that(rows, util.equal_to([]))
+
+  def test_read_google_ads_rows_parses_json_lines(self):
+    source_dir = self.create_tempdir()
+    source_dir.create_file(
+        'ads/all/campaign/123-rows.jsonlines',
+        content='{"campaign": {"id": "1"}}\n{"campaign": {"id": "2"}}\n',
+    )
+    with test_pipeline.TestPipeline() as p:
+      rows = p | create_base_tables._read_google_ads_rows(
+          'Campaign Settings',
+          f'{source_dir.full_path}/ads/*/campaign/*.jsonlines',
+      )
+      util.assert_that(
+          rows,
+          util.equal_to([{'campaign': {'id': '1'}}, {'campaign': {'id': '2'}}]),
+      )
+
 
 if __name__ == '__main__':
   absltest.main()

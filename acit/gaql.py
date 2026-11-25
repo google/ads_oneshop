@@ -29,12 +29,11 @@ from typing import Dict
 from absl import app
 from absl import flags
 from absl import logging
-
 from acit import ads
-
+from acit import constants
 from etils import epath
-
 from google.ads.googleads import client
+from google.ads.googleads import errors
 from google.protobuf import json_format
 
 _LOGIN_CUSTOMER_ID = flags.DEFINE_string(
@@ -73,7 +72,7 @@ _PREFIX = flags.DEFINE_string(
 
 _ADS_API_VERSION = flags.DEFINE_string(
     'ads_api_version',
-    'v17',
+    constants.ADS_API_VERSION,
     'The version of the Ads API to use',
 )
 
@@ -83,6 +82,15 @@ USE_TEST_ACCOUNTS = flags.DEFINE_bool(
     'Whether to use test accounts. Cannot use in conjunction with non-test'
     ' accounts.',
 )
+
+
+class AdsQueryError(RuntimeError):
+  """A Google Ads query failure that can be passed between processes.
+
+  GoogleAdsException holds live gRPC objects that can't be pickled, so errors
+  in worker processes are converted to this type before they are returned to
+  the parent process.
+  """
 
 
 class QueryMode(enum.Enum):
@@ -163,6 +171,9 @@ def query_to_file(
     prefix: The file prefix to use. Ignored if use_simple_filename is set.
     output_dir: The output directory.
     use_simple_filename: Whether to use a simplified filename format.
+
+  Raises:
+    AdsQueryError: If the query or writing its results fails.
   """
   # TODO: Add a job ID either before or after the timestamp.
   if use_simple_filename:
@@ -175,12 +186,21 @@ def query_to_file(
     )
   full_dir = get_directory_path(output_dir)
   path = full_dir / filename
-  with path.open(mode='w') as file:
-    # TODO: Add retry logic or backoff for robustness
-    for row in ads.query(
-        customer_id=customer_id, query=query, ads_client=ads_client
-    ):
-      print(json_format.MessageToJson(row, indent=None), file=file)
+  try:
+    with path.open(mode='w') as file:
+      # TODO: Add retry logic or backoff for robustness
+      for row in ads.query(
+          customer_id=customer_id, query=query, ads_client=ads_client
+      ):
+        print(json_format.MessageToJson(row, indent=None), file=file)
+  except errors.GoogleAdsException as e:
+    details = '; '.join(
+        f'{str(error.error_code).strip()}: {error.message}'
+        for error in e.failure.errors
+    )
+    raise AdsQueryError(f'request ID {e.request_id}: {details}') from None
+  except Exception as e:  # pylint: disable=broad-exception-caught
+    raise AdsQueryError(repr(e)) from None
 
 
 def run_query(
@@ -213,7 +233,10 @@ def run_query(
     use_test_accounts: Whether to query test accounts. Mutually exclusive.
 
   Raises:
-    GoogleAdsException: If this query results in an error using `validate_only`.
+    GoogleAdsException: If the account hierarchy query fails (for example, an
+      authentication, OAuth scope or API version error), or if any query fails
+      when using `validate_only`.
+    AdsQueryError: If the query fails for every account in the hierarchy.
   """
   if validate_only:
     # TODO: change validation behavior depending on query mode.
@@ -237,42 +260,51 @@ def run_query(
         )
     )
     return
-  try:
-    with futures.ProcessPoolExecutor(
-        mp_context=mp.get_context('spawn')
-    ) as executor:
-      future_results: Dict[futures.Future[None], int] = {}
-      for row in ads.query(
-          customer_id=customer_id,
-          ads_client=ads_client,
-          query=get_children_query(
-              mode=query_mode, use_test_accounts=use_test_accounts
-          ),
-      ):
-        leaf_id = row.customer_client.id
-        future_results.update({
-            executor.submit(
-                query_to_file,
-                customer_id=str(leaf_id),
-                query=query,
-                ads_client=ads_client,
-                prefix=prefix,
-                output_dir=output_dir,
-                use_simple_filename=use_simple_filename,
-            ): leaf_id
-        })
+  # Errors that affect every account (authentication, OAuth scopes, an
+  # unsupported API version, an invalid query) surface on the account hierarchy
+  # query below. Let them propagate so the run fails instead of silently
+  # producing no Ads data.
+  with futures.ProcessPoolExecutor(
+      mp_context=mp.get_context('spawn')
+  ) as executor:
+    future_results: Dict[futures.Future[None], int] = {}
+    for row in ads.query(
+        customer_id=customer_id,
+        ads_client=ads_client,
+        query=get_children_query(
+            mode=query_mode, use_test_accounts=use_test_accounts
+        ),
+    ):
+      leaf_id = row.customer_client.id
+      future_results.update({
+          executor.submit(
+              query_to_file,
+              customer_id=str(leaf_id),
+              query=query,
+              ads_client=ads_client,
+              prefix=prefix,
+              output_dir=output_dir,
+              use_simple_filename=use_simple_filename,
+          ): leaf_id
+      })
 
-      for completed in futures.as_completed(future_results):
-        try:
-          completed.result()
-        except Exception as e:  # pylint: disable=broad-exception-caught
-          leaf_id = future_results.get(completed)
-          logging.warning(
-              'Failed to extract Ads data for Customer ID %s: %s', leaf_id, e
-          )
-  # pylint: disable=broad-exception-caught
-  except Exception as executor_exception:
-    logging.exception(executor_exception)
+    failed_ids = []
+    for completed in futures.as_completed(future_results):
+      try:
+        completed.result()
+      except Exception as e:  # pylint: disable=broad-exception-caught
+        leaf_id = future_results.get(completed)
+        failed_ids.append(leaf_id)
+        logging.warning(
+            'Failed to extract Ads data for Customer ID %s: %s', leaf_id, e
+        )
+  # Individual accounts may fail (for example, if they were cancelled), but if
+  # every account failed the problem isn't account-specific.
+  if future_results and len(failed_ids) == len(future_results):
+    raise AdsQueryError(
+        f'Ads query failed for all {len(failed_ids)} accounts under Customer'
+        f' ID {customer_id}; see the warnings above.'
+    )
 
 
 def main(unused_argv):

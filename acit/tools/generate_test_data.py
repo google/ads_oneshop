@@ -27,22 +27,17 @@ desired folder.
 When run as a command line utility, the generated model is printed to stdout for debugging.
 """
 
-from absl import app
-from absl import flags
-
+import enum
+import itertools
 import json
 import pathlib
 import random
-import itertools
-import enum
+from typing import Any, Iterable, Optional, Sequence
 
-from google.ads.googleads.v22.services.types import google_ads_service
-
+from absl import app
+from absl import flags
 from acit.constants import METADATA_KEY
-
-import sys
-
-from typing import Set, Sequence, Any, Optional, Iterable
+from google.ads.googleads.v25.services.types import google_ads_service
 
 _GENERATE_DATA_PREFIX = flags.DEFINE_string(
     'generate_data_prefix',

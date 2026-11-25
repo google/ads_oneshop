@@ -81,11 +81,28 @@ flags.DEFINE_string(
 )
 
 
-def _ReadGoogleAdsRows(description: str, path: str) -> beam.ParDo:
-  """Simple textio wrapper, can be used to swap in Ads protos later."""
-  return textio.ReadFromText(
-      path
-  ) | f'{description} to Google Ads Row' >> beam.Map(json.loads)
+def _read_google_ads_rows(description: str, path: str) -> beam.PTransform:
+  """Reads Google Ads rows from the JSON lines files matching `path`.
+
+  A resource with no files (for example, an account hierarchy with no matching
+  accounts) yields an empty PCollection instead of failing pipeline
+  construction.
+
+  Args:
+    description: A description of the resource, used in transform labels.
+    path: A file pattern that contains a wildcard.
+
+  Returns:
+    A transform that outputs one dict per Google Ads row.
+  """
+  return (
+      fileio.MatchFiles(
+          path,
+          empty_match_treatment=fileio.EmptyMatchTreatment.ALLOW_IF_WILDCARD,
+      )
+      | f'Read {description} files' >> textio.ReadAllFromText()
+      | f'{description} to Google Ads Row' >> beam.Map(json.loads)
+  )
 
 
 def combine_campaign_settings(
@@ -143,53 +160,68 @@ def main(argv):
     # Ads Data
     asset_group_listing_filters = (
         p
-        | 'Read Asset Group Listing Filters' >> _ReadGoogleAdsRows(
+        | 'Read Asset Group Listing Filters'
+        >> _read_google_ads_rows(
             'Asset Group Listing Filters',
             f'{source_dir}/ads/*/asset_group_listing_filter/*.jsonlines',
-        ))
+        )
+    )
 
-    campaign_settings = p | 'Read Campaign Settings' >> _ReadGoogleAdsRows(
+    campaign_settings = p | 'Read Campaign Settings' >> _read_google_ads_rows(
         'Campaign Settings',
         f'{source_dir}/ads/*/campaign/*.jsonlines',
     )
 
-    campaign_criteria = p | 'Read Campaign Criteria' >> _ReadGoogleAdsRows(
+    campaign_criteria = p | 'Read Campaign Criteria' >> _read_google_ads_rows(
         'Campaign Criteria',
         f'{source_dir}/ads/*/campaign_criterion/*.jsonlines',
     )
 
-    ad_group_criteria = p | 'Read Ad Group Criteria' >> _ReadGoogleAdsRows(
+    ad_group_criteria = p | 'Read Ad Group Criteria' >> _read_google_ads_rows(
         'Ad Group Criteria',
         f'{source_dir}/ads/*/ad_group_criterion/*.jsonlines',
     )
 
     category_names_by_id = (
         p
-        | 'Read Product Categories' >> _ReadGoogleAdsRows(
+        | 'Read Product Categories'
+        >> _read_google_ads_rows(
             'Product Categories',
             f'{source_dir}/ads/*/product_category/*.jsonlines',
         )
-        | 'Create Category Mapping' >> beam.Map(lambda row: (
-            row['productCategoryConstant']['categoryId'],
-            next(
-                iter([
-                    localization['value']
-                    for localization in row['productCategoryConstant'][
-                        'localizations'] if localization['regionCode'] ==
-                    'US' and localization['languageCode'] == 'en'
-                ])),
-        )))
+        | 'Create Category Mapping'
+        >> beam.Map(
+            lambda row: (
+                row['productCategoryConstant']['categoryId'],
+                next(
+                    iter([
+                        localization['value']
+                        for localization in row['productCategoryConstant'][
+                            'localizations'
+                        ]
+                        if localization['regionCode'] == 'US'
+                        and localization['languageCode'] == 'en'
+                    ])
+                ),
+            )
+        )
+    )
 
     language_codes_by_resource_name = (
         p
-        | 'Read Language Codes' >> _ReadGoogleAdsRows(
+        | 'Read Language Codes'
+        >> _read_google_ads_rows(
             'Language Codes',
             f'{source_dir}/ads/*/language_constant/*.jsonlines',
         )
-        | 'Create Language Mapping' >> beam.Map(lambda row: (
-            row['languageConstant']['resourceName'],
-            row['languageConstant']['code'],
-        )))
+        | 'Create Language Mapping'
+        >> beam.Map(
+            lambda row: (
+                row['languageConstant']['resourceName'],
+                row['languageConstant']['code'],
+            )
+        )
+    )
 
     # Merchant Center data.
     #

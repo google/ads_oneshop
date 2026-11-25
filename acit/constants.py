@@ -21,3 +21,9 @@ PAGE_SIZE = 250
 
 # Default thread concurrency for multi-account downloads.
 DEFAULT_MAX_WORKERS = 8
+
+# Google Ads API version used for all Google Ads requests. It must be supported
+# by the pinned google-ads library (see requirements_lock.txt). When changing
+# it, also update the versioned google-ads imports in ads.py (ads_test checks
+# that they match), tests/test_shopping.py and tools/generate_test_data.py.
+ADS_API_VERSION = 'v25'

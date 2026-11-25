@@ -15,9 +15,8 @@
 
 from absl.testing import absltest
 from absl.testing import parameterized
-
 from acit import shopping
-from google.ads.googleads.v22.services.types import google_ads_service
+from google.ads.googleads.v25.services.types import google_ads_service
 
 
 class ShoppingTest(parameterized.TestCase):
@@ -209,4 +208,3 @@ class ShoppingTest(parameterized.TestCase):
 
 if __name__ == '__main__':
   absltest.main()
-

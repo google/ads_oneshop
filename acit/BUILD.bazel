@@ -59,6 +59,7 @@ py_library(
     srcs = ["gaql.py"],
     deps = [
         ":ads_lib",
+        ":constants_lib",
         "@acit_deps//absl_py",
         "@acit_deps//etils",
         "@acit_deps//google_ads",
@@ -71,6 +72,28 @@ py_binary(
     srcs = ["gaql.py"],
     deps = [
         ":gaql_lib",
+    ],
+)
+
+py_test(
+    name = "gaql_test",
+    srcs = ["tests/test_gaql.py"],
+    main = "tests/test_gaql.py",
+    deps = [
+        ":gaql_lib",
+        "@acit_deps//absl_py",
+        "@acit_deps//google_ads",
+    ],
+)
+
+py_test(
+    name = "ads_test",
+    srcs = ["tests/test_ads.py"],
+    main = "tests/test_ads.py",
+    deps = [
+        ":ads_lib",
+        ":constants_lib",
+        "@acit_deps//absl_py",
     ],
 )
 
