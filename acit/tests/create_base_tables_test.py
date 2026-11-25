@@ -329,6 +329,41 @@ class CreateBaseTablesTest(parameterized.TestCase):
       )
       util.assert_that(out, util.equal_to([(111, False)]))
 
+  def test_split_v1_product_reconstructs_composite_offer_id(self):
+    """Verifies split_v1_product builds the composite offer_id key."""
+    raw_product = {
+        'offer_id': 'sku123',
+        'content_language': 'en',
+        'feed_label': 'US',
+        'legacy_local': False,
+        'product_status': {
+            'destination_statuses': [{
+                'reporting_context': 'SHOPPING_ADS',
+                'approved_countries': ['US'],
+            }],
+        },
+        create_base_tables.METADATA_KEY: {'accountId': '12345'},
+    }
+
+    wide = create_base_tables.split_v1_product(raw_product)
+
+    self.assertIn('product_status', raw_product)
+    self.assertEqual(wide.account_id, '12345')
+    self.assertEqual(wide.channel, 'online')
+    self.assertEqual(wide.offer_id, 'online:en:US:sku123')
+    self.assertEqual(wide.product.offer_id, 'sku123')
+    self.assertEqual(wide.product.content_language, 'en')
+    self.assertEqual(wide.product.feed_label, 'US')
+    self.assertEqual(
+        list(wide.status.destination_statuses[0].approved_countries), ['US']
+    )
+
+    local_wide = create_base_tables.split_v1_product(
+        {**raw_product, 'legacy_local': True, 'content_language': 'fr'}
+    )
+    self.assertEqual(local_wide.offer_id, 'local:fr:US:sku123')
+    self.assertEqual(local_wide.product.offer_id, 'sku123')
+
 
 if __name__ == '__main__':
   absltest.main()

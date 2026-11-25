@@ -105,6 +105,42 @@ def _read_google_ads_rows(description: str, path: str) -> beam.PTransform:
   )
 
 
+def split_v1_product(p: dict[str, Any]) -> schema_pb2.WideProduct:
+  """Splits a native v1 Product into a strongly-typed WideProduct message.
+
+  In the v1 Product representation, we parse the raw dictionary into
+  the official `schema_pb2.WideProduct` Protobuf compiled message class,
+  entirely eliminating "type erasure" throughout the pipeline.
+
+  Args:
+    p: A native v1 `Product` dict, as read from
+      `merchant_center/*/products/*.jsonlines`.
+
+  Returns:
+    A strongly-typed schema_pb2.WideProduct object.
+  """
+  product_dict = dict(p)
+  account_id = product_dict[METADATA_KEY]['accountId']
+  status = product_dict.pop('product_status', None) or {}
+  channel = 'local' if product_dict.get('legacy_local') else 'online'
+  content_language = product_dict.get('content_language') or ''
+  feed_label = product_dict.get('feed_label') or ''
+  raw_offer_id = product_dict.get('offer_id') or ''
+  offer_id = f'{channel}:{content_language}:{feed_label}:{raw_offer_id}'
+
+  wide_row = {
+      'accountId': account_id,
+      'offerId': offer_id,
+      'channel': channel,
+      'product': product_dict,
+      'status': status,
+  }
+
+  msg = schema_pb2.WideProduct()
+  json_format.ParseDict(wide_row, msg, ignore_unknown_fields=True)
+  return msg
+
+
 def combine_campaign_settings(
     campaign_settings: pvalue.PCollection,
     languages_by_campaign_id: pvalue.PCollection,
@@ -457,36 +493,6 @@ def main(argv):
         | beam.MapTuple(lambda ids, tree: (ids[0], tree))
         | 'Group PMax Listing Group Trees by Campaign ID' >>
         beam.GroupByKey())
-
-    def split_v1_product(p: dict[str, Any]) -> schema_pb2.WideProduct:
-      """Splits a native v1 Product into a strongly-typed WideProduct message.
-
-      In the v1 Product representation, we parse the raw dictionary into
-      the official `schema_pb2.WideProduct` Protobuf compiled message class,
-      entirely eliminating "type erasure" throughout the pipeline.
-
-      Args:
-          p: A native v1 `Product` dict, as read from
-          `merchant_center/*/products/*.jsonlines`.
-
-      Returns:
-          A strongly-typed schema_pb2.WideProduct object.
-      """
-      account_id = p[METADATA_KEY]['accountId']
-      status = p.pop('product_status', None) or {}
-      channel = 'local' if p.get('legacy_local') else 'online'
-
-      wide_row = {
-          'accountId': account_id,
-          'offerId': p.get('offer_id'),
-          'channel': channel,
-          'product': p,
-          'status': status,
-      }
-
-      msg = schema_pb2.WideProduct()
-      json_format.ParseDict(wide_row, msg, ignore_unknown_fields=True)
-      return msg
 
     product_statuses = (
         products

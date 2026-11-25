@@ -913,5 +913,25 @@ class ProductTest(parameterized.TestCase):
         expected,
     )
 
+  def test_product_item_id_matches_bare_sku_when_wide_offer_id_is_composite(
+      self,
+  ):
+    """Verifies productItemId matches bare SKU when offer_id is composite."""
+    wide = schema_pb2.WideProduct()
+    wide.offer_id = 'online:en:US:sku123'
+    wide.product.offer_id = 'sku123'
+
+    self.assertTrue(
+        product_util.dimension_matches_product(
+            wide, {'productItemId': {'value': 'SKU123'}}, {}
+        )
+    )
+    self.assertFalse(
+        product_util.dimension_matches_product(
+            wide, {'productItemId': {'value': 'online:en:US:sku123'}}, {}
+        )
+    )
+
+
 if __name__ == '__main__':
   absltest.main()

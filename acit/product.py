@@ -287,9 +287,9 @@ def dimension_matches_product(
     product_label = getattr(attributes, f'custom_label_{depth}', '')
     return bool(info['value'].lower() == product_label.lower())
   if 'productItemId' in dimension:
-    # `split_v1_product` lifts the offer ID to the root of the WideProduct;
-    # fall back to the embedded Product for records written before that.
-    offer_id = product.offer_id or product.product.offer_id
+    # `WideProduct.offer_id` holds the composite key; prefer the bare merchant
+    # SKU on `product.product.offer_id`, falling back when `product` is unset.
+    offer_id = product.product.offer_id or product.offer_id
     return bool(
         dimension['productItemId']['value'].lower()
         == offer_id.lower()
