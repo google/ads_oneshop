@@ -61,7 +61,18 @@ WITH
         SELECT 1
         FROM L.omnichannel_settings
         WHERE odo.state = 'ACTIVE'
-      ) AS lia_has_odo_implemented
+      ) AS lia_has_odo_implemented,
+      ARRAY_LENGTH(L.omnichannel_settings) > 0 AS is_lia_ready_or_started,
+      EXISTS(
+        SELECT 1
+        FROM UNNEST(L.omnichannel_settings)
+        WHERE
+          in_stock.state = 'ACTIVE'
+          OR pickup.state = 'ACTIVE'
+          OR odo.state = 'ACTIVE'
+          OR lfp_link.state = 'ACTIVE'
+          OR inventory_verification.state = 'SUCCEEDED'
+      ) AS is_lia_enabled
     FROM ${PROJECT_NAME}.${DATASET_NAME}.liasettings AS L
   ),
   AllShippingData AS (
@@ -204,19 +215,8 @@ WITH
     SELECT
       CAST(account_id AS INT64) AS merchant_id,
       LOGICAL_OR(
-        SPLIT(prog.name, '/')[SAFE_OFFSET(3)] IN ('local-inventory-ads', 'local_inventory_ads')
-        AND prog.state IN ('ENABLED', 'ELIGIBLE')
-      ) AS is_lia_ready_or_started,
-      LOGICAL_OR(
-        SPLIT(prog.name, '/')[SAFE_OFFSET(3)] IN ('local-inventory-ads', 'local_inventory_ads')
-        AND prog.state = 'ENABLED'
-      ) AS is_lia_enabled,
-      LOGICAL_OR(
-        SPLIT(prog.name, '/')[SAFE_OFFSET(3)] IN ('promotions')
-        AND prog.state = 'ENABLED'
-      ) AS has_merchant_promotions_enabled,
-      LOGICAL_OR(
-        SPLIT(prog.name, '/')[SAFE_OFFSET(3)] IN ('product-reviews', 'product_reviews')
+        SPLIT(prog.name, '/')[SAFE_OFFSET(3)] IN (
+          'product-ratings', 'product-reviews', 'product_reviews')
         AND prog.state = 'ENABLED'
       ) AS has_product_reviews_enabled,
       LOGICAL_OR(
@@ -229,6 +229,13 @@ WITH
       ) AS has_cwcd_implemented
     FROM ${PROJECT_NAME}.${DATASET_NAME}.accounts AS A
     LEFT JOIN UNNEST(A.programs) AS prog
+    GROUP BY 1
+  ),
+  ActivePromotions AS (
+    SELECT
+      CAST(P.account_id AS INT64) AS merchant_id,
+      LOGICAL_OR(ARRAY_LENGTH(P.promotions) > 0) AS has_merchant_promotions_enabled
+    FROM ${PROJECT_NAME}.${DATASET_NAME}.promotions AS P
     GROUP BY 1
   ),
   Account AS (
@@ -254,9 +261,9 @@ WITH
         IFNULL(ALS.has_account_level_loyalty_shipping, FALSE)
         OR IFNULL(PF.has_product_loyalty_shipping, FALSE)
       ) AS has_loyalty_shipping_activated,
-      IFNULL(AP.is_lia_ready_or_started, FALSE) AS is_lia_ready_or_started,
-      IFNULL(AP.is_lia_enabled, FALSE) AS is_lia_enabled,
-      IFNULL(AP.has_merchant_promotions_enabled, FALSE) AS has_merchant_promotions_enabled,
+      IFNULL(L.is_lia_ready_or_started, FALSE) AS is_lia_ready_or_started,
+      IFNULL(L.is_lia_enabled, FALSE) AS is_lia_enabled,
+      IFNULL(MP.has_merchant_promotions_enabled, FALSE) AS has_merchant_promotions_enabled,
       IFNULL(AP.has_product_reviews_enabled, FALSE) AS has_product_reviews_enabled,
       IFNULL(AP.has_checkout_on_merchant_enabled, FALSE) AS has_checkout_on_merchant_enabled,
       IFNULL(AP.has_cwcd_implemented, FALSE) AS has_cwcd_implemented
@@ -272,6 +279,8 @@ WITH
       ON PF.merchant_id = A.merchant_id
     LEFT JOIN AccountPrograms AS AP
       ON AP.merchant_id = A.merchant_id
+    LEFT JOIN ActivePromotions AS MP
+      ON MP.merchant_id = A.merchant_id
   ),
   HasFreeListings AS (
     SELECT DISTINCT
@@ -422,7 +431,7 @@ WITH
   HasMerchantPromotionsEnabled AS (
     SELECT DISTINCT
       merchant_id, aggregator_id,
-      'has merchant promotions enabled' AS metric_name,
+      'has Merchant Promotions enabled' AS metric_name,
       'merchant promotions not enabled' AS data_quality_flag
     FROM Account
     WHERE NOT has_merchant_promotions_enabled
@@ -430,7 +439,7 @@ WITH
   HasProductReviewsEnabled AS (
     SELECT DISTINCT
       merchant_id, aggregator_id,
-      'has product reviews enabled' AS metric_name,
+      'has Product Ratings enabled' AS metric_name,
       'product reviews not enabled' AS data_quality_flag
     FROM Account
     WHERE NOT has_product_reviews_enabled
