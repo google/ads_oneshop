@@ -19,5 +19,7 @@ set -e
 SCRIPT_DIR="${BASH_SOURCE%/*}"
 ROOT_DIR="${SCRIPT_DIR}/../.."
 
-"${ROOT_DIR}/acit/run_acit.sh"
+# Disable the Merchant Excellence extension inside run_acit.sh so run_mex.sh
+# is not executed twice when RUN_MERCHANT_EXCELLENCE=true is exported.
+RUN_MERCHANT_EXCELLENCE=false "${ROOT_DIR}/acit/run_acit.sh"
 "${SCRIPT_DIR}/run_mex.sh"

@@ -90,6 +90,14 @@ Click here to open the [tutorial in Google Cloud Shell](https://console.cloud.go
     [template](https://datastudio.google.com/reporting/2927ffd9-0ba8-4b96-b3dd-72671ff97a5d).
 *   When making a copy of the template, you'll see a popup asking you to map the "Original Data Source" to a "New Data Source", **don't** select your newly created tables just now. Instead, just click "Copy Report".
 *   In the new dashboard that you just created, go through the [steps to update the data sources](https://cloud.google.com/looker/docs/studio/edit-a-data-source-article) and select your newly created tables.
+    *   **Important — Snapshot vs. Historical tables:** Bind snapshot dashboard
+        data sources (including the Offer Funnel and main score charts) to the
+        single-day snapshot tables **`MEX_All_Metrics`** and
+        **`MEX_Offer_Funnel`**, rather than `MEX_All_Metrics_historical` or
+        `MEX_Offer_Funnel_historical`. The `*_historical` tables store one
+        partition per daily run (`extraction_date`), so connecting snapshot
+        charts to them without a single-day `extraction_date` filter aggregates
+        across partitions and inflates offer counts and scores.
 
 ### Important Update:
 
