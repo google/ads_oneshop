@@ -24,6 +24,10 @@ from acit import acit
 from acit import gaql
 from google import auth
 from google.ads.googleads import client
+from google.auth import credentials
+
+_ADWORDS_SCOPE = 'https://www.googleapis.com/auth/adwords'
+_CONTENT_SCOPE = 'https://www.googleapis.com/auth/content'
 
 
 class TestAcit(parameterized.TestCase):
@@ -32,35 +36,49 @@ class TestAcit(parameterized.TestCase):
     super().setUp()
     self._old_environ = os.environ.copy()
     self._logging_cm = self.enter_context(self.assertLogs())
+    # Never look up real Application Default Credentials, so tests behave the
+    # same on any machine.
+    self._mock_auth_default = self.enter_context(
+        mock.patch.object(
+            auth,
+            'default',
+            autospec=True,
+            return_value=(
+                mock.create_autospec(credentials.Credentials, instance=True),
+                'test-project',
+            ),
+        )
+    )
 
     # Merchant Center data is pulled via the Merchant API (stable v1) gRPC
     # clients. Stub those out so the tests exercise only the credential / Ads
     # logic without making real network calls. `download_accounts` returns the
     # (aggregators, standalones, leaf->parent) topology;
     # the rest are side-effect only.
-    self.enter_context(
-        mock.patch.object(
-            acit.merchant_accounts,
-            'download_accounts',
-            autospec=True,
-            return_value=(set(), set(), {}),
+    self._mc_downloaders = [
+        self.enter_context(
+            mock.patch.object(
+                acit.merchant_accounts,
+                'download_accounts',
+                autospec=True,
+                return_value=(set(), set(), {}),
+            )
         )
-    )
-    self.enter_context(
-        mock.patch.object(
-            acit.merchant_products, 'download_products', autospec=True
-        )
-    )
-    self.enter_context(
-        mock.patch.object(
-            acit.merchant_lia, 'download_omnichannel_settings', autospec=True
-        )
-    )
-    self.enter_context(
-        mock.patch.object(
-            acit.merchant_shipping, 'download_shipping_settings', autospec=True
-        )
-    )
+    ]
+    for module, function_name in (
+        (acit.merchant_products, 'download_products'),
+        (acit.merchant_lia, 'download_omnichannel_settings'),
+        (acit.merchant_shipping, 'download_shipping_settings'),
+        (acit.merchant_programs, 'download_programs'),
+        (acit.merchant_returns, 'download_returns'),
+        (acit.merchant_promotions, 'download_promotions'),
+        (acit.merchant_reports, 'download_reports'),
+    ):
+      self._mc_downloaders.append(
+          self.enter_context(
+              mock.patch.object(module, function_name, autospec=True)
+          )
+      )
 
   def tearDown(self):
     super().tearDown()
@@ -132,10 +150,8 @@ class TestAcit(parameterized.TestCase):
       },
   )
   @mock.patch.object(gaql, 'run_query', autospec=True)
-  @mock.patch.object(auth, 'default', wraps=auth.default)
   def test_credentials(
       self,
-      mock_auth_default,
       run_query,
       client_id,
       client_secret,
@@ -158,7 +174,7 @@ class TestAcit(parameterized.TestCase):
       ):
         acit.main(None)
         if expect_is_adc:
-          mock_auth_default.assert_called()
+          self._mock_auth_default.assert_called()
           self.assertTrue(
               any([
                   'application default' in output
@@ -167,11 +183,59 @@ class TestAcit(parameterized.TestCase):
               'use of application default credentials not logged',
           )
         else:
-          mock_auth_default.assert_not_called()
+          self._mock_auth_default.assert_not_called()
           self.assertTrue(
               any(['oauth' in output for output in self._logging_cm.output]),
               'use of oauth credentials not logged',
           )
+
+  @mock.patch.object(gaql, 'run_query', autospec=True)
+  def test_adc_requests_explicit_scopes_per_api(self, unused_run_query):
+    # Cloud Run / Compute Engine credentials ignore client library default
+    # scopes under google-auth >= 2.48, so ADC must request scopes explicitly.
+    self.enter_context(
+        mock.patch.dict(
+            os.environ,
+            {
+                'GOOGLE_ADS_CLIENT_ID': '',
+                'GOOGLE_ADS_CLIENT_SECRET': '',
+                'GOOGLE_ADS_REFRESH_TOKEN': '',
+            },
+        )
+    )
+    ads_creds = mock.create_autospec(credentials.Credentials, instance=True)
+    mc_creds = mock.create_autospec(credentials.Credentials, instance=True)
+    unscoped_creds = mock.create_autospec(
+        credentials.Credentials, instance=True
+    )
+    creds_by_scopes = {
+        (_ADWORDS_SCOPE,): ads_creds,
+        (_CONTENT_SCOPE,): mc_creds,
+    }
+
+    def fake_default(scopes=None, **unused_kwargs):
+      return creds_by_scopes.get(tuple(scopes or ()), unscoped_creds), 'proj'
+
+    self._mock_auth_default.side_effect = fake_default
+    ads_client = mock.create_autospec(client.GoogleAdsClient, instance=True)
+    with mock.patch.object(
+        client, 'GoogleAdsClient', return_value=ads_client, autospec=True
+    ) as mock_ads_client_class:
+      with flagsaver.as_parsed(
+          customer_id=['123'],
+          output=str(self.create_tempdir()),
+      ):
+        acit.main(None)
+
+    self._mock_auth_default.assert_any_call(scopes=[_ADWORDS_SCOPE])
+    self._mock_auth_default.assert_any_call(scopes=[_CONTENT_SCOPE])
+    self.assertEqual(2, self._mock_auth_default.call_count)
+    self.assertIs(
+        ads_creds, mock_ads_client_class.call_args.kwargs['credentials']
+    )
+    for downloader in self._mc_downloaders:
+      downloader.assert_called_once()
+      self.assertIs(mc_creds, downloader.call_args.args[0], downloader)
 
 
 if __name__ == '__main__':

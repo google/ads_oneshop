@@ -11,7 +11,7 @@ export LOGIN_CUSTOMER_ID="Required for access"
 make && make test
 gcloud config set project $PROJECT_ID
 gcloud auth application-default login \
-  --scopes="https://www.googleapis.com/auth/content"
+  --scopes="https://www.googleapis.com/auth/adwords,https://www.googleapis.com/auth/content,https://www.googleapis.com/auth/cloud-platform"
 gcloud auth application-default set-quota-project $PROJECT_ID
 
 ```
