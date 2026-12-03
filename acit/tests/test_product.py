@@ -17,6 +17,7 @@ from absl.testing import parameterized
 from acit import product as product_util
 from acit.api.v0.storage import schema_pb2
 from google.protobuf import json_format
+from google.shopping import type as gst
 
 _PRODUCT_CATEGORIES_BY_ID = {
     '1': 'Animals & Pet Supplies',
@@ -732,6 +733,184 @@ class ProductTest(parameterized.TestCase):
     }
     self.assertTrue(
         product_util.dimension_matches_product(wide, dimension, {})
+    )
+
+  @parameterized.named_parameters(
+      {
+          'testcase_name': 'local_product_uses_local_inventory_ads',
+          'channel': 'local',
+          'statuses': [
+              (
+                  gst.ReportingContext.ReportingContextEnum.LOCAL_INVENTORY_ADS,
+                  ['US'],
+                  ['CA'],
+                  ['DE'],
+              ),
+          ],
+          'expected_approved': ['US'],
+          'expected_pending': ['CA'],
+          'expected_disapproved': ['DE'],
+      },
+      {
+          'testcase_name': 'online_unified_prefers_shopping_over_lia',
+          'channel': 'online',
+          'statuses': [
+              (
+                  gst.ReportingContext.ReportingContextEnum.LOCAL_INVENTORY_ADS,
+                  ['GB'],
+                  [],
+                  [],
+              ),
+              (
+                  gst.ReportingContext.ReportingContextEnum.SHOPPING_ADS,
+                  ['US'],
+                  ['FR'],
+                  [],
+              ),
+          ],
+          'expected_approved': ['US'],
+          'expected_pending': ['FR'],
+          'expected_disapproved': [],
+      },
+      {
+          'testcase_name': 'local_prefers_lia_over_shopping',
+          'channel': 'local',
+          'statuses': [
+              (
+                  gst.ReportingContext.ReportingContextEnum.SHOPPING_ADS,
+                  ['US'],
+                  [],
+                  [],
+              ),
+              (
+                  gst.ReportingContext.ReportingContextEnum.LOCAL_INVENTORY_ADS,
+                  ['AU'],
+                  [],
+                  ['NZ'],
+              ),
+          ],
+          'expected_approved': ['AU'],
+          'expected_pending': [],
+          'expected_disapproved': ['NZ'],
+      },
+      {
+          'testcase_name': 'unified_local_only_falls_back_to_lia',
+          'channel': 'online',
+          'statuses': [
+              (
+                  gst.ReportingContext.ReportingContextEnum.FREE_LISTINGS,
+                  ['JP'],
+                  [],
+                  [],
+              ),
+              (
+                  gst.ReportingContext.ReportingContextEnum.LOCAL_INVENTORY_ADS,
+                  [],
+                  [],
+                  ['US'],
+              ),
+          ],
+          'expected_approved': [],
+          'expected_pending': [],
+          'expected_disapproved': ['US'],
+      },
+      {
+          'testcase_name': 'non_ad_contexts_ignored',
+          'channel': 'local',
+          'statuses': [
+              (
+                  gst.ReportingContext.ReportingContextEnum.FREE_LOCAL_LISTINGS,
+                  ['US'],
+                  [],
+                  [],
+              ),
+          ],
+          'expected_approved': [],
+          'expected_pending': [],
+          'expected_disapproved': [],
+      },
+  )
+  def test_set_product_approved_lia_and_shopping(
+      self,
+      channel,
+      statuses,
+      expected_approved,
+      expected_pending,
+      expected_disapproved,
+  ):
+    """Verifies approval context selection for Shopping Ads and LIA offers."""
+    wide = schema_pb2.WideProduct(channel=channel)
+    for reporting_context, approved, pending, disapproved in statuses:
+      ds = wide.status.destination_statuses.add()
+      ds.reporting_context = reporting_context
+      ds.approved_countries.extend(approved)
+      ds.pending_countries.extend(pending)
+      ds.disapproved_countries.extend(disapproved)
+
+    result = product_util.set_product_approved(wide)
+
+    self.assertEqual(list(result.approved_countries), expected_approved)
+    self.assertEqual(list(result.pending_countries), expected_pending)
+    self.assertEqual(list(result.disapproved_countries), expected_disapproved)
+
+  @parameterized.named_parameters(
+      {
+          'testcase_name': 'shopping_enable_local_false_rejects_local',
+          'campaign_type': 'SHOPPING',
+          'enable_local': False,
+          'channel': 'local',
+          'expected': False,
+      },
+      {
+          'testcase_name': 'shopping_enable_local_true_matches_local',
+          'campaign_type': 'SHOPPING',
+          'enable_local': True,
+          'channel': 'local',
+          'expected': True,
+      },
+      {
+          'testcase_name': 'pmax_enable_local_false_still_matches_local',
+          'campaign_type': 'PERFORMANCE_MAX',
+          'enable_local': False,
+          'channel': 'local',
+          'expected': True,
+      },
+      {
+          'testcase_name': 'pmax_enable_local_true_matches_local',
+          'campaign_type': 'PERFORMANCE_MAX',
+          'enable_local': True,
+          'channel': 'local',
+          'expected': True,
+      },
+      {
+          'testcase_name': 'shopping_enable_local_false_matches_online',
+          'campaign_type': 'SHOPPING',
+          'enable_local': False,
+          'channel': 'online',
+          'expected': True,
+      },
+  )
+  def test_campaign_matches_product_status_local_channel(
+      self, campaign_type, enable_local, channel, expected
+  ):
+    """Verifies local channel matching for Shopping and PMax campaigns."""
+    campaign: product_util.Campaign = {
+        'customer_id': '100',
+        'campaign_id': '200',
+        'campaign_type': campaign_type,
+        'merchant_id': '12345',
+        'feed_label': 'US',
+        'enable_local': enable_local,
+        'languages': [],
+        'inventory_filter_dimensions': [],
+    }
+    wide = schema_pb2.WideProduct(account_id='12345', channel=channel)
+    wide.product.feed_label = 'US'
+    wide.product.content_language = 'en'
+
+    self.assertEqual(
+        product_util.campaign_matches_product_status(campaign, wide, {}, {}),
+        expected,
     )
 
 if __name__ == '__main__':

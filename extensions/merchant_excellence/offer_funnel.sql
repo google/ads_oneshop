@@ -100,6 +100,10 @@ AS (
     EnabledDestinations AS (
       SELECT DISTINCT
         account_id AS merchant_id,
+        COALESCE(
+          NULLIF(P.product.name, ''),
+          CONCAT(P.account_id, ':', COALESCE(P.channel, 'online'), ':', P.offer_id)
+        ) AS product_key,
         offer_id AS product_id,
         EXISTS(
           SELECT 1
@@ -118,7 +122,11 @@ AS (
     ProductStatus AS (
       SELECT
         account_id AS merchant_id,
-        P.channel,
+        IF(DS.reporting_context = 'LOCAL_INVENTORY_ADS', 'local', 'online') AS channel,
+        COALESCE(
+          NULLIF(P.product.name, ''),
+          CONCAT(P.account_id, ':', COALESCE(P.channel, 'online'), ':', P.offer_id)
+        ) AS product_key,
         offer_id AS product_id,
         P.status.item_level_issues,
         ARRAY(
@@ -134,12 +142,21 @@ AS (
       FROM ${PROJECT_NAME}.${DATASET_NAME}.products AS P
       LEFT JOIN P.status.destination_statuses AS DS
       INNER JOIN EnabledDestinations AS ED
-        ON ED.product_id = P.offer_id
-      WHERE DS.reporting_context = 'SHOPPING_ADS'
+        ON ED.product_key = COALESCE(
+          NULLIF(P.product.name, ''),
+          CONCAT(P.account_id, ':', COALESCE(P.channel, 'online'), ':', P.offer_id)
+        )
+        AND ED.merchant_id = P.account_id
+      WHERE DS.reporting_context IN ('SHOPPING_ADS', 'LOCAL_INVENTORY_ADS')
     ),
     ItemIssues AS (
       SELECT
         P.account_id AS merchant_id,
+        IF(ILI.reporting_context = 'LOCAL_INVENTORY_ADS', 'local', 'online') AS channel,
+        COALESCE(
+          NULLIF(P.product.name, ''),
+          CONCAT(P.account_id, ':', COALESCE(P.channel, 'online'), ':', P.offer_id)
+        ) AS product_key,
         P.offer_id AS product_id,
         country,
         ARRAY_AGG(DISTINCT ILI.description) AS item_issues
@@ -147,9 +164,11 @@ AS (
         ${PROJECT_NAME}.${DATASET_NAME}.products AS P,
         P.status.item_level_issues AS ILI,
         ILI.applicable_countries AS country
-      WHERE ILI.reporting_context = 'SHOPPING_ADS'
+      WHERE ILI.reporting_context IN ('SHOPPING_ADS', 'LOCAL_INVENTORY_ADS')
       GROUP BY
         merchant_id,
+        channel,
+        product_key,
         product_id,
         country
     ),
@@ -157,6 +176,7 @@ AS (
       SELECT
         CAST(PS.merchant_id AS INT64) AS merchant_id,
         PS.channel,
+        PS.product_key,
         PS.product_id,
         targeted_country,
         EXISTS(
@@ -170,8 +190,10 @@ AS (
       FROM ProductStatus AS PS, PS.targeted_countries AS targeted_country
       LEFT JOIN ItemIssues AS II
         ON
-          II.product_id = PS.product_id
+          II.product_key = PS.product_key
+          AND II.channel = PS.channel
           AND II.country = targeted_country
+          AND II.merchant_id = PS.merchant_id
     ),
     Products AS (
       SELECT
@@ -201,7 +223,10 @@ AS (
       INNER JOIN ${PROJECT_NAME}.${DATASET_NAME}.products AS P
         ON
           CAST(P.account_id AS INT64) = PSC.merchant_id
-          AND P.offer_id = PSC.product_id
+          AND COALESCE(
+            NULLIF(P.product.name, ''),
+            CONCAT(P.account_id, ':', COALESCE(P.channel, 'online'), ':', P.offer_id)
+          ) = PSC.product_key
       LEFT JOIN AdsStats AS AD
         ON
           CAST(AD.merchant_id AS INT64) = CAST(PSC.merchant_id AS INT64)

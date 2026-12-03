@@ -39,6 +39,10 @@ WITH
   -- gone; the downstream `Account` CTE already INNER JOINs to the parent so only
   -- MCA sub-accounts survive. Status strings became enum NAME strings; the
   -- hostedLocalStorefront + mHLSF signals folded into the single `lsf_type` enum.
+  -- `about` (Impressum) only applies to GHLSF in DE/AT/CH, `inventory_verification`
+  -- only applies to GHLSF, `in_stock` is omitted for pickup-only merchants, and
+  -- `lsf_type` defaults to GHLSF before onboarding finishes, so LIA implementation
+  -- is checked via any active serving/verification state.
   Lia AS (
     SELECT DISTINCT
       L.account_id AS merchant_id,
@@ -47,13 +51,20 @@ WITH
         FROM L.omnichannel_settings
         WHERE
           in_stock.state = 'ACTIVE'
-          AND inventory_verification.contact_state = 'ACTIVE'
-          AND about.state = 'ACTIVE'
+          OR pickup.state = 'ACTIVE'
+          OR odo.state = 'ACTIVE'
+          OR inventory_verification.state = 'SUCCEEDED'
       ) AS lia_has_lia_implemented,
       EXISTS(
         SELECT 1
         FROM L.omnichannel_settings
-        WHERE lsf_type IN ('GHLSF', 'MHLSF_BASIC', 'MHLSF_FULL')
+        WHERE
+          lsf_type IN ('MHLSF_BASIC', 'MHLSF_FULL')
+          AND (
+            in_stock.state = 'ACTIVE'
+            OR pickup.state = 'ACTIVE'
+            OR odo.state = 'ACTIVE'
+          )
       ) AS lia_has_mhlsf_implemented,
       EXISTS(
         SELECT 1
@@ -130,6 +141,10 @@ WITH
   EnabledDestinations AS (
     SELECT DISTINCT
       account_id AS merchant_id,
+      COALESCE(
+        NULLIF(P.product.name, ''),
+        CONCAT(P.account_id, ':', COALESCE(P.channel, 'online'), ':', P.offer_id)
+      ) AS product_key,
       offer_id AS product_id,
       EXISTS(
         SELECT 1
@@ -148,7 +163,11 @@ WITH
   ProductStatus AS (
     SELECT
       account_id AS merchant_id,
-      P.channel,
+      IF(DS.reporting_context = 'LOCAL_INVENTORY_ADS', 'local', 'online') AS channel,
+      COALESCE(
+        NULLIF(P.product.name, ''),
+        CONCAT(P.account_id, ':', COALESCE(P.channel, 'online'), ':', P.offer_id)
+      ) AS product_key,
       offer_id AS product_id,
       P.status.item_level_issues,
       ARRAY(
@@ -164,12 +183,21 @@ WITH
     FROM ${PROJECT_NAME}.${DATASET_NAME}.products AS P
     LEFT JOIN P.status.destination_statuses AS DS
     INNER JOIN EnabledDestinations AS ED
-      ON ED.product_id = P.offer_id
-    WHERE DS.reporting_context = 'SHOPPING_ADS'
+      ON ED.product_key = COALESCE(
+        NULLIF(P.product.name, ''),
+        CONCAT(P.account_id, ':', COALESCE(P.channel, 'online'), ':', P.offer_id)
+      )
+      AND ED.merchant_id = P.account_id
+    WHERE DS.reporting_context IN ('SHOPPING_ADS', 'LOCAL_INVENTORY_ADS')
   ),
   ItemIssues AS (
     SELECT
       P.account_id AS merchant_id,
+      IF(ILI.reporting_context = 'LOCAL_INVENTORY_ADS', 'local', 'online') AS channel,
+      COALESCE(
+        NULLIF(P.product.name, ''),
+        CONCAT(P.account_id, ':', COALESCE(P.channel, 'online'), ':', P.offer_id)
+      ) AS product_key,
       P.offer_id AS product_id,
       country,
       ARRAY_AGG(DISTINCT ILI.description) AS item_issues
@@ -177,9 +205,11 @@ WITH
       ${PROJECT_NAME}.${DATASET_NAME}.products AS P,
       P.status.item_level_issues AS ILI,
       ILI.applicable_countries AS country
-    WHERE ILI.reporting_context = 'SHOPPING_ADS'
+    WHERE ILI.reporting_context IN ('SHOPPING_ADS', 'LOCAL_INVENTORY_ADS')
     GROUP BY
       merchant_id,
+      channel,
+      product_key,
       product_id,
       country
   ),
@@ -187,6 +217,7 @@ WITH
     SELECT
       CAST(PS.merchant_id AS INT64) AS merchant_id,
       PS.channel,
+      PS.product_key,
       PS.product_id,
       targeted_country,
       EXISTS(
@@ -200,8 +231,10 @@ WITH
     FROM ProductStatus AS PS, PS.targeted_countries AS targeted_country
     LEFT JOIN ItemIssues AS II
       ON
-        II.product_id = PS.product_id
+        II.product_key = PS.product_key
+        AND II.channel = PS.channel
         AND II.country = targeted_country
+        AND II.merchant_id = PS.merchant_id
   ),
   Products AS (
     SELECT
@@ -258,7 +291,10 @@ WITH
     INNER JOIN ${PROJECT_NAME}.${DATASET_NAME}.products AS P
       ON
         CAST(P.account_id AS INT64) = PSC.merchant_id
-        AND P.offer_id = PSC.product_id
+        AND COALESCE(
+          NULLIF(P.product.name, ''),
+          CONCAT(P.account_id, ':', COALESCE(P.channel, 'online'), ':', P.offer_id)
+        ) = PSC.product_key
     LEFT JOIN AdsStats AS AD
       ON
        CAST(AD.merchant_id AS INT64) = CAST(PSC.merchant_id AS INT64)

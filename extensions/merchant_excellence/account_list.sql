@@ -25,6 +25,10 @@ WITH
   -- v1 lists settings per sub-/standalone account directly). Status strings became
   -- enum NAME strings ('active' -> 'ACTIVE'); hostedLocalStorefront + mHLSF folded
   -- into the single `lsf_type` enum.
+  -- `about` (Impressum) only applies to GHLSF in DE/AT/CH, `inventory_verification`
+  -- only applies to GHLSF, `in_stock` is omitted for pickup-only merchants, and
+  -- `lsf_type` defaults to GHLSF before onboarding finishes, so LIA implementation
+  -- is checked via any active serving/verification state.
   Lia AS (
     SELECT DISTINCT
       L.account_id AS merchant_id,
@@ -33,13 +37,20 @@ WITH
         FROM L.omnichannel_settings
         WHERE
           in_stock.state = 'ACTIVE'
-          AND inventory_verification.contact_state = 'ACTIVE'
-          AND about.state = 'ACTIVE'
+          OR pickup.state = 'ACTIVE'
+          OR odo.state = 'ACTIVE'
+          OR inventory_verification.state = 'SUCCEEDED'
       ) AS lia_has_lia_implemented,
       EXISTS(
         SELECT 1
         FROM L.omnichannel_settings
-        WHERE lsf_type IN ('GHLSF', 'MHLSF_BASIC', 'MHLSF_FULL')
+        WHERE
+          lsf_type IN ('MHLSF_BASIC', 'MHLSF_FULL')
+          AND (
+            in_stock.state = 'ACTIVE'
+            OR pickup.state = 'ACTIVE'
+            OR odo.state = 'ACTIVE'
+          )
       ) AS lia_has_mhlsf_implemented,
       EXISTS(
         SELECT 1

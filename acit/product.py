@@ -19,6 +19,9 @@ from google.shopping import merchant_products_v1 as mp
 from google.shopping import type as gst
 
 _SHOPPING_ADS = gst.ReportingContext.ReportingContextEnum.SHOPPING_ADS
+_LOCAL_INVENTORY_ADS = (
+    gst.ReportingContext.ReportingContextEnum.LOCAL_INVENTORY_ADS
+)
 
 # 1-indexed dimension levels
 _PRODUCT_DIMENSION_LEVELS = [
@@ -107,15 +110,38 @@ def set_product_in_stock(
 def set_product_approved(
     product: schema_pb2.WideProduct,
 ) -> schema_pb2.WideProduct:
-  """Sets a key depending on whether the offer is approved in all locations."""
+  """Sets country approval arrays from the product's primary ad context.
+
+  Matches Merchant API v1 reporting contexts deterministically by channel:
+  legacy local offers (`channel == 'local'`) prefer `LOCAL_INVENTORY_ADS`,
+  while online/unified offers prefer `SHOPPING_ADS` and fall back to
+  `LOCAL_INVENTORY_ADS` when targeting local destinations only.
+
+  Args:
+    product: The wide product record to populate.
+
+  Returns:
+    A copy of `product` with `approved_countries`, `pending_countries`, and
+    `disapproved_countries` populated from the selected destination status, or
+    unchanged if neither ad reporting context is present.
+  """
   product_copy = schema_pb2.WideProduct()
   product_copy.CopyFrom(product)
-  destinations = [
-      d
+  preferred_contexts = (
+      (_LOCAL_INVENTORY_ADS, _SHOPPING_ADS)
+      if product_copy.channel.lower() == 'local'
+      else (_SHOPPING_ADS, _LOCAL_INVENTORY_ADS)
+  )
+  by_context = {
+      d.reporting_context: d
       for d in product_copy.status.destination_statuses
-      if d.reporting_context == _SHOPPING_ADS
-  ]
-  for destination in destinations:
+      if d.reporting_context in (_SHOPPING_ADS, _LOCAL_INVENTORY_ADS)
+  }
+  destination = next(
+      (by_context[ctx] for ctx in preferred_contexts if ctx in by_context),
+      None,
+  )
+  if destination is not None:
     del product_copy.approved_countries[:]
     del product_copy.pending_countries[:]
     del product_copy.disapproved_countries[:]
@@ -123,7 +149,6 @@ def set_product_approved(
     product_copy.pending_countries.extend(destination.pending_countries)
     product_copy.disapproved_countries.extend(
         destination.disapproved_countries)
-    break
   return product_copy
 
 
@@ -423,7 +448,14 @@ def campaign_matches_product_status(
     campaign_label = campaign['feed_label'].lower()
     if campaign_label and campaign_label != product.feed_label.lower():
       return False
-    if not campaign['enable_local'] and product_status.channel == 'local':
+    # Performance Max campaigns always support local inventory even when
+    # `shoppingSetting.enableLocal` is omitted in the API response; any
+    # channel exclusions are handled by asset group listing filters.
+    if (
+        campaign['campaign_type'] != 'PERFORMANCE_MAX'
+        and not campaign['enable_local']
+        and product_status.channel.lower() == 'local'
+    ):
       return False
     for dimension in campaign['inventory_filter_dimensions']:
       if not dimension_matches_product(
