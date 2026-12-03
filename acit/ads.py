@@ -12,10 +12,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from typing import cast, Iterable
+from typing import Iterable, cast
 from google.ads.googleads import client
-from google.ads.googleads.v22.services.services.google_ads_service import client as service
-from google.ads.googleads.v22.services.types import google_ads_service
+from google.ads.googleads.v25.services.services.google_ads_service import client as service
+from google.ads.googleads.v25.services.types import google_ads_service
 
 
 def query(
