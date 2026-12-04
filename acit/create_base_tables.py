@@ -27,7 +27,7 @@ Aggregates the following data:
 """
 
 import json
-from typing import Any
+from typing import Any, Collection, Iterable
 
 from absl import app
 from absl import flags
@@ -149,6 +149,68 @@ def combine_campaign_settings(
       )))
 
 
+def extract_demand_gen_feed_merchant_ids(
+    campaign_row: dict[str, Any],
+) -> Iterable[int]:
+  """Yields the Merchant Center ID if an enabled Demand Gen campaign uses a feed.
+
+  Args:
+    campaign_row: A Google Ads `campaign` GAQL row parsed from JSON.
+
+  Yields:
+    The attached Merchant Center account ID as an int when the campaign is an
+    enabled `DEMAND_GEN` campaign with `shoppingSetting.merchantId` set and
+    `shoppingSetting.disableProductFeed` not true.
+  """
+  campaign = campaign_row.get('campaign') or {}
+  if campaign.get('advertisingChannelType') != 'DEMAND_GEN':
+    return
+  status = campaign.get('status')
+  if status and status != 'ENABLED':
+    return
+  shopping_setting = campaign.get('shoppingSetting') or {}
+  merchant_id = shopping_setting.get('merchantId')
+  if not merchant_id:
+    return
+  if shopping_setting.get('disableProductFeed', False):
+    return
+  merchant_id_int = int(merchant_id)
+  if merchant_id_int > 0:
+    yield merchant_id_int
+
+
+def convert_account(
+    row: dict[str, Any],
+    demand_gen_merchant_ids: Collection[int] = (),
+) -> dict[str, Any]:
+  """Parses one aggregated v1 account into the `accounts` table shape.
+
+  `merchant_accounts.download_accounts` writes `schema_pb2.Account` records;
+  the row layout is defined as `schema_pb2.Account`, which also generates
+  the BigQuery schema.
+
+  `ignore_unknown_fields` drops any not-yet-modeled v1 attribute instead of
+  failing the parse.
+
+  Args:
+    row: A native-shape account dict, as read from
+      `merchant_center/*/accounts/*.jsonlines`.
+    demand_gen_merchant_ids: Merchant Center IDs attached to at least one
+      enabled Demand Gen campaign with an active product feed.
+
+  Returns:
+    A dict matching the generated BigQuery `accounts` schema.
+  """
+  msg = schema_pb2.Account()
+  json_format.ParseDict(row, msg, ignore_unknown_fields=True)
+  msg.has_demand_gen_feed = msg.account_id in demand_gen_merchant_ids
+  return json_format.MessageToDict(
+      msg,
+      always_print_fields_with_no_presence=True,
+      preserving_proto_field_name=True,
+  )
+
+
 # Flags after `--` can get passed directly to Beam
 def main(argv):
   opts = pipeline_options.PipelineOptions(argv[1:])
@@ -246,30 +308,12 @@ def main(argv):
           preserving_proto_field_name=True,
       )
 
-    def convert_accounts(row):
-      """Parses one aggregated v1 account into the `accounts` table shape.
-
-      `merchant_accounts.download_accounts` writes `schema_pb2.Account` records;
-      the row layout is defined as `schema_pb2.Account`, which also generates
-      the BigQuery schema.
-
-      `ignore_unknown_fields` drops any not-yet-modeled v1 attribute instead of
-      failing the parse.
-
-      Args:
-        row: A native-shape account dict, as read from
-          `merchant_center/*/accounts/*.jsonlines`.
-
-      Returns:
-        A dict matching the generated BigQuery `accounts` schema.
-      """
-      msg = schema_pb2.Account()
-      json_format.ParseDict(row, msg, ignore_unknown_fields=True)
-      return json_format.MessageToDict(
-          msg,
-          always_print_fields_with_no_presence=True,
-          preserving_proto_field_name=True,
-      )
+    demand_gen_merchant_ids = (
+        campaign_settings
+        | 'Extract Demand Gen feed merchant IDs'
+        >> beam.FlatMap(extract_demand_gen_feed_merchant_ids)
+        | 'Deduplicate Demand Gen feed merchant IDs' >> beam.Distinct()
+    )
 
     # Process accounts
     _ = (
@@ -282,7 +326,10 @@ def main(argv):
         )
         | 'Read Accounts' >> textio.ReadAllFromText()
         | 'Accounts to JSON' >> beam.Map(json.loads)
-        | 'Accounts to table format' >> beam.Map(convert_accounts)
+        | 'Accounts to table format' >> beam.Map(
+            convert_account,
+            demand_gen_merchant_ids=pvalue.AsList(demand_gen_merchant_ids),
+        )
         | 'Accounts back to JSON' >> beam.Map(json.dumps)
         | 'Output Accounts' >> textio.WriteToText(
             flags.FLAGS.accounts_output))

@@ -1,5 +1,4 @@
 metric_name,benchmark,last_update
-products uploaded via API,1.000,2026-08-18
 has Market Insights enabled,1.000,2026-08-18
 has LIA implemented,1.000,2026-08-18
 has Free Listings enabled,1.000,2026-08-18
@@ -34,7 +33,6 @@ LIA: % eligible items,0.450,2026-08-18
 % items with gender,0.800,2026-08-18
 % items with size,0.800,2026-08-18
 % items with lifestyle image,0.300,2026-08-18
-% items with image quality >= 1500x1500,0.450,2026-08-18
 % items with duplicate titles,0.300,2026-08-18
 % items with unique titles,0.750,2026-08-18
 % items with impressions,0.350,2026-08-18
@@ -55,11 +53,9 @@ has returns policy enabled,1.000,2026-08-18
 has CWCD implemented,1.000,2026-08-18
 % items with clicks,0.100,2026-08-18
 % items with installment,0.100,2026-08-18
-Has 1P Loyalty audience list(s) uploaded in Customer Match,1.000,2026-08-18
 Has loyalty shipping activated,1.000,2026-08-18
 has loyalty member pricing activated,1.000,2026-08-18
 Check if product feed is attached to Demand Gen Campaigns,0.900,2026-08-18
-Images eligible for Demand Gen,0.900,2026-08-18
 % items with short title,0.100,2026-08-18
 has checkout on merchant enabled,0.900,2026-08-18
 has ads_redirect,0.900,2026-08-18

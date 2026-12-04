@@ -87,6 +87,12 @@ CREATE TABLE IF NOT EXISTS ${PROJECT_NAME}.${DATASET_NAME}.shippingsettings (
                         >
                     >
                 >
+            >,
+            loyalty_programs ARRAY<
+                STRUCT<
+                    program_label STRING,
+                    loyalty_program_tiers ARRAY<STRUCT<tier_label STRING>>
+                >
             >
         >
     >

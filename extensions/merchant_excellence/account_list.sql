@@ -109,7 +109,14 @@ WITH
             SS.services AS S,
             S.rate_groups AS RG
           WHERE RG.single_value.flat_rate.amount_micros = 0
-        ) AS has_account_level_free_shipping
+        ) AS has_account_level_free_shipping,
+      EXISTS(
+        SELECT 1
+        FROM SS.services AS S
+        WHERE
+          IFNULL(S.active, TRUE)
+          AND IFNULL(ARRAY_LENGTH(JSON_QUERY_ARRAY(TO_JSON(S), '$.loyalty_programs')), 0) > 0
+      ) AS has_account_level_loyalty_shipping
     FROM AllShippingData AS SS
   ),
   EnabledDestinations AS (
@@ -129,7 +136,25 @@ WITH
       CAST(account_id AS INT64) AS merchant_id,
       LOGICAL_OR(JSON_VALUE(TO_JSON(product.product_attributes), '$.ads_redirect') IS NOT NULL AND JSON_VALUE(TO_JSON(product.product_attributes), '$.ads_redirect') != '') AS has_ads_redirect,
       LOGICAL_OR(JSON_VALUE(TO_JSON(product.product_attributes), '$.video_link') IS NOT NULL AND JSON_VALUE(TO_JSON(product.product_attributes), '$.video_link') != '') AS has_valid_video_link,
-      LOGICAL_OR(ARRAY_LENGTH(JSON_QUERY_ARRAY(TO_JSON(product.product_attributes), '$.loyalty_programs')) > 0) AS has_loyalty_member_pricing_activated
+      LOGICAL_OR(ARRAY_LENGTH(JSON_QUERY_ARRAY(TO_JSON(product.product_attributes), '$.loyalty_programs')) > 0) AS has_loyalty_member_pricing_activated,
+      LOGICAL_OR(
+        EXISTS(
+          SELECT 1
+          FROM UNNEST(
+            IFNULL(JSON_QUERY_ARRAY(TO_JSON(product.product_attributes), '$.loyalty_programs'), [])
+          ) AS lp
+          WHERE IFNULL(JSON_VALUE(lp, '$.shipping_label'), '') != ''
+        )
+        OR EXISTS(
+          SELECT 1
+          FROM UNNEST(
+            IFNULL(JSON_QUERY_ARRAY(TO_JSON(product.product_attributes), '$.shipping'), [])
+          ) AS sh
+          WHERE
+            IFNULL(JSON_VALUE(sh, '$.loyalty_program_label'), '') != ''
+            OR IFNULL(JSON_VALUE(sh, '$.loyalty_tier_label'), '') != ''
+        )
+      ) AS has_product_loyalty_shipping
     FROM ${PROJECT_NAME}.${DATASET_NAME}.products
     GROUP BY 1
   ),
@@ -157,6 +182,10 @@ WITH
           OR P.automatic_improvements.item_updates.effective_allow_availability_updates),
         FALSE)
         AS has_availability_aiu_enabled,
+      COALESCE(
+        SAFE.BOOL(TO_JSON(A)['has_demand_gen_feed']),
+        FALSE)
+        AS has_demand_gen_feed,
     FROM ${PROJECT_NAME}.${DATASET_NAME}.accounts AS A
     LEFT JOIN ${PROJECT_NAME}.${DATASET_NAME}.accounts AS P
       ON A.parent_account = P.account_id
@@ -208,6 +237,7 @@ WITH
       A.aggregator_id,
       IFNULL(A.has_image_aiu_enabled, FALSE) AS has_image_aiu_enabled,
       IFNULL(A.has_availability_aiu_enabled, FALSE) AS has_availability_aiu_enabled,
+      IFNULL(A.has_demand_gen_feed, FALSE) AS has_demand_gen_feed,
       IFNULL(L.lia_has_lia_implemented, FALSE) AS lia_has_lia_implemented,
       IFNULL(L.lia_has_mhlsf_implemented, FALSE) AS lia_has_mhlsf_implemented,
       IFNULL(L.lia_has_store_pickup_implemented, FALSE) AS lia_has_store_pickup_implemented,
@@ -220,6 +250,10 @@ WITH
       IFNULL(PF.has_ads_redirect, FALSE) AS has_ads_redirect,
       IFNULL(PF.has_valid_video_link, FALSE) AS has_valid_video_link,
       IFNULL(PF.has_loyalty_member_pricing_activated, FALSE) AS has_loyalty_member_pricing_activated,
+      (
+        IFNULL(ALS.has_account_level_loyalty_shipping, FALSE)
+        OR IFNULL(PF.has_product_loyalty_shipping, FALSE)
+      ) AS has_loyalty_shipping_activated,
       IFNULL(AP.is_lia_ready_or_started, FALSE) AS is_lia_ready_or_started,
       IFNULL(AP.is_lia_enabled, FALSE) AS is_lia_enabled,
       IFNULL(AP.has_merchant_promotions_enabled, FALSE) AS has_merchant_promotions_enabled,
@@ -417,6 +451,22 @@ WITH
     FROM Account
     WHERE NOT has_cwcd_implemented
   ),
+  HasLoyaltyShipping AS (
+    SELECT DISTINCT
+      merchant_id, aggregator_id,
+      'Has loyalty shipping activated' AS metric_name,
+      'no loyalty shipping' AS data_quality_flag
+    FROM Account
+    WHERE NOT has_loyalty_shipping_activated
+  ),
+  HasDemandGenProductFeed AS (
+    SELECT DISTINCT
+      merchant_id, aggregator_id,
+      'Check if product feed is attached to Demand Gen Campaigns' AS metric_name,
+      'no product feed attached to Demand Gen campaigns' AS data_quality_flag
+    FROM Account
+    WHERE NOT has_demand_gen_feed
+  ),
   AllMetrics AS (
     SELECT * FROM HasFreeListings
     UNION ALL
@@ -459,6 +509,10 @@ WITH
     SELECT * FROM HasCheckoutOnMerchantEnabled
     UNION ALL
     SELECT * FROM HasCwcdImplemented
+    UNION ALL
+    SELECT * FROM HasLoyaltyShipping
+    UNION ALL
+    SELECT * FROM HasDemandGenProductFeed
   )
 SELECT DISTINCT
   CURRENT_DATE('UTC') AS extraction_date,

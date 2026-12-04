@@ -238,5 +238,22 @@ class TestAcit(parameterized.TestCase):
       self.assertIs(mc_creds, downloader.call_args.args[0], downloader)
 
 
+class TestAcitQueries(absltest.TestCase):
+
+  def test_campaign_settings_gaql_includes_demand_gen_feed_flag(self):
+    self.assertIn(
+        'campaign.shopping_setting.disable_product_feed',
+        acit._GAQL_CAMPAIGN_SETTINGS,
+    )
+    self.assertIn(
+        'campaign.shopping_setting.merchant_id',
+        acit._GAQL_CAMPAIGN_SETTINGS,
+    )
+    self.assertIn(
+        'campaign.advertising_channel_type',
+        acit._GAQL_CAMPAIGN_SETTINGS,
+    )
+
+
 if __name__ == '__main__':
   absltest.main()
