@@ -61,7 +61,7 @@ def build_campaign(
     inventory_filter_dimensions: list[Any],
 ) -> Iterable[Campaign]:
   shopping_settings = campaign['campaign'].get('shoppingSetting')
-  if shopping_settings:
+  if shopping_settings and shopping_settings.get('merchantId'):
     return [
         Campaign(
             customer_id=campaign['customer']['id'],

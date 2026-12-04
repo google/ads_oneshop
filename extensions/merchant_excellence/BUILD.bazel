@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+load("@rules_python//python:py_test.bzl", "py_test")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 
 filegroup(
@@ -36,5 +37,19 @@ sh_binary(
     deps = [
         "//acit:bq_lib",
         "@bazel_tools//tools/bash/runfiles",
+    ],
+)
+
+py_test(
+    name = "benchmark_parity_test",
+    srcs = ["tests/test_benchmark_parity.py"],
+    data = [
+        "all_metrics.sql",
+        "//benchmark:benchmark_details.csv",
+        "//benchmark:benchmark_values.csv",
+    ],
+    main = "tests/test_benchmark_parity.py",
+    deps = [
+        "@acit_deps//absl_py",
     ],
 )

@@ -128,7 +128,7 @@ SELECT
   campaign.shopping_setting.enable_local,
   campaign.shopping_setting.feed_label,
   campaign.shopping_setting.merchant_id,
-  campaign.status,
+  campaign.shopping_setting.disable_product_feed,
   campaign.advertising_channel_type,
   campaign.advertising_channel_sub_type
 FROM campaign

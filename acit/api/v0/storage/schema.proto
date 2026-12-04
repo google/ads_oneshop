@@ -139,6 +139,10 @@ message Account {
   repeated google.shopping.merchant.accounts.v1.AccountRelationship account_relationships = 14;
   repeated AccountServiceRow account_services = 15;
   repeated google.shopping.merchant.accounts.v1.Program programs = 16;
+  // Whether at least one enabled Google Ads Demand Gen campaign attaches this
+  // account's product feed (shopping_setting.merchant_id set and
+  // disable_product_feed not true). Derived in `create_base_tables.py`.
+  optional bool has_demand_gen_feed = 17;
 }
 
 // === Programs Settings ===
