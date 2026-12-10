@@ -94,26 +94,26 @@ WITH
         SELECT 1
         FROM L.omnichannel_settings
         WHERE odo.state = 'ACTIVE'
-      ) AS lia_has_odo_implemented
+      ) AS lia_has_odo_implemented,
+      ARRAY_LENGTH(L.omnichannel_settings) > 0 AS is_lia_ready_or_started,
+      EXISTS(
+        SELECT 1
+        FROM UNNEST(L.omnichannel_settings)
+        WHERE
+          in_stock.state = 'ACTIVE'
+          OR pickup.state = 'ACTIVE'
+          OR odo.state = 'ACTIVE'
+          OR lfp_link.state = 'ACTIVE'
+          OR inventory_verification.state = 'SUCCEEDED'
+      ) AS is_lia_enabled
     FROM ${PROJECT_NAME}.${DATASET_NAME}.liasettings AS L
   ),
   Programs AS (
     SELECT
       account_id AS merchant_id,
       LOGICAL_OR(
-        SPLIT(prog.name, '/')[SAFE_OFFSET(3)] IN ('local-inventory-ads', 'local_inventory_ads')
-        AND prog.state IN ('ENABLED', 'ELIGIBLE')
-      ) AS lia_is_lia_ready_or_started,
-      LOGICAL_OR(
-        SPLIT(prog.name, '/')[SAFE_OFFSET(3)] IN ('local-inventory-ads', 'local_inventory_ads')
-        AND prog.state = 'ENABLED'
-      ) AS lia_is_lia_enabled,
-      LOGICAL_OR(
-        SPLIT(prog.name, '/')[SAFE_OFFSET(3)] IN ('promotions')
-        AND prog.state = 'ENABLED'
-      ) AS has_merchant_promotions_enabled,
-      LOGICAL_OR(
-        SPLIT(prog.name, '/')[SAFE_OFFSET(3)] IN ('product-reviews', 'product_reviews')
+        SPLIT(prog.name, '/')[SAFE_OFFSET(3)] IN (
+          'product-ratings', 'product-reviews', 'product_reviews')
         AND prog.state = 'ENABLED'
       ) AS has_product_reviews_enabled,
       LOGICAL_OR(
@@ -137,6 +137,7 @@ WITH
   ActivePromotionsCount AS (
     SELECT
       account_id AS merchant_id,
+      COUNT(*) > 0 AS has_merchant_promotions_enabled,
       COUNTIF(
         COALESCE(
           SAFE.DATE(
@@ -341,9 +342,9 @@ WITH
         IFNULL(ALS.has_account_level_loyalty_shipping, FALSE)
         OR IFNULL(PF.has_product_loyalty_shipping, FALSE)
       ) AS has_loyalty_shipping_activated,
-      IFNULL(Prog.lia_is_lia_ready_or_started, FALSE) AS lia_is_lia_ready_or_started,
-      IFNULL(Prog.lia_is_lia_enabled, FALSE) AS lia_is_lia_enabled,
-      IFNULL(Prog.has_merchant_promotions_enabled, FALSE) AS has_merchant_promotions_enabled,
+      IFNULL(L.is_lia_ready_or_started, FALSE) AS is_lia_ready_or_started,
+      IFNULL(L.is_lia_enabled, FALSE) AS is_lia_enabled,
+      IFNULL(APC.has_merchant_promotions_enabled, FALSE) AS has_merchant_promotions_enabled,
       IFNULL(Prog.has_product_reviews_enabled, FALSE) AS has_product_reviews_enabled,
       IFNULL(Prog.has_checkout_on_merchant_enabled, FALSE) AS has_checkout_on_merchant_enabled,
       IFNULL(Prog.has_cwcd_implemented, FALSE) AS has_cwcd_implemented,
@@ -524,8 +525,8 @@ SELECT
   AC.has_ads_redirect,
   AC.has_valid_video_link,
   AC.has_loyalty_member_pricing_activated,
-  AC.lia_is_lia_ready_or_started,
-  AC.lia_is_lia_enabled,
+  AC.is_lia_ready_or_started,
+  AC.is_lia_enabled,
   AC.has_merchant_promotions_enabled,
   AC.has_product_reviews_enabled,
   AC.has_checkout_on_merchant_enabled,
@@ -2021,7 +2022,7 @@ WITH
       1 AS metric_value
     FROM ${PROJECT_NAME}.${DATASET_NAME}._tmp_Products
     WHERE
-      lia_is_lia_ready_or_started
+      is_lia_ready_or_started
     GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13
   ),
   IsLiaEnabled AS (
@@ -2042,7 +2043,7 @@ WITH
       1 AS metric_value
     FROM ${PROJECT_NAME}.${DATASET_NAME}._tmp_Products
     WHERE
-      lia_is_lia_enabled
+      is_lia_enabled
     GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13
   ),
   HasMerchantPromotionsEnabled AS (
