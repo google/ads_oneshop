@@ -835,7 +835,10 @@ WITH
       '% items with installment' AS metric_name,
       'no installment' AS data_quality_flag
     FROM Products
-    WHERE installment IS NULL OR TO_JSON_STRING(installment) = 'null'
+    WHERE
+      installment IS NULL
+      OR TO_JSON_STRING(installment) = 'null'
+      OR JSON_VALUE(installment, '$.amount.amount_micros') IS NULL
   ),
   AllMetrics AS (
     SELECT * FROM DisapprovedOffers
