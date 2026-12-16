@@ -20,8 +20,9 @@ set -e
 source "$(rlocation ads_oneshop/acit/bq.sh)"
 
 create_views() {
-  # Define parameters for running `bq` commands
-  CURRENT_DATE="$(date '+%Y%m%d')"
+  # Define parameters for running `bq` commands.
+  # Use UTC to match BigQuery CURRENT_DATE() written to extraction_date.
+  CURRENT_DATE="$(date -u '+%Y%m%d')"
 
   # Loading the Benchmark files into BQ Tables
   bq::load \
