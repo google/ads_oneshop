@@ -283,9 +283,23 @@ bazel run //acit/registration:register_gcp -- \
   --refresh_token_path=$PWD/refresh_token.txt
 ```
 
-NOTE: If you are using the Service Account flow, you can omit the
-`--client_secrets_path` and `--refresh_token_path` flags, and the tool will
-attempt to use Application Default Credentials (ADC).
+NOTE: If you are using the Service Account flow, omit `--developer_email`
+(service accounts cannot receive API notification emails), `--client_secrets_path`,
+and `--refresh_token_path`. When running locally, authenticate ADC first
+(`gcloud auth application-default login`) and pass
+`--impersonate_service_account` to mint a `content`-scoped token for your
+Merchant Center Admin service account (requires `roles/iam.serviceAccountTokenCreator`
+on the service account and `iamcredentials.googleapis.com` enabled):
+
+```sh
+bazel run //acit/registration:register_gcp -- \
+  --account_id="<YOUR_MERCHANT_CENTER_ACCOUNT_ID>" \
+  --impersonate_service_account="<SERVICE_ACCOUNT_EMAIL>"
+```
+
+When running directly as the service account via Application Default Credentials
+(ADC), omit `--impersonate_service_account` as well and the tool will request
+the `https://www.googleapis.com/auth/content` scope via ADC.
 
 
 ## Set up cloud environment
