@@ -23,6 +23,8 @@ from acit.registration import register_gcp
 from etils import epath
 from google.api_core import exceptions as gax_exceptions
 from google.auth import credentials
+from google.auth import impersonated_credentials
+from google.oauth2 import credentials as oauth_credentials
 from google.shopping import merchant_accounts_v1
 
 
@@ -101,7 +103,109 @@ class RegisterGcpTest(absltest.TestCase):
 
     creds = register_gcp.get_credentials(secrets_path, refresh_path)
     self.assertEqual(creds, mock_creds)
-    mock_auth_default.assert_called_once()
+    mock_auth_default.assert_called_once_with(
+        scopes=['https://www.googleapis.com/auth/content']
+    )
+
+  @mock.patch.object(impersonated_credentials, 'Credentials', autospec=True)
+  @mock.patch('google.auth.default')
+  def test_get_credentials_impersonate_service_account(
+      self, mock_auth_default, mock_impersonated_creds
+  ):
+    """Verifies SA impersonation mints content-scoped creds and sets quota project."""
+    os.environ['GOOGLE_ADS_REFRESH_TOKEN'] = 'should-be-ignored'
+    os.environ['GOOGLE_ADS_CLIENT_ID'] = 'should-be-ignored'
+    os.environ['GOOGLE_ADS_CLIENT_SECRET'] = 'should-be-ignored'
+    os.environ.pop('GOOGLE_CLOUD_PROJECT', None)
+
+    source_creds = oauth_credentials.Credentials(token='src-token')
+    mock_auth_default.return_value = (source_creds, None)
+
+    sa_email = 'my-sa@my-gcp-project.iam.gserviceaccount.com'
+    creds = register_gcp.get_credentials(
+        epath.Path('/does/not/exist/secrets.json'),
+        epath.Path('/does/not/exist/refresh.txt'),
+        impersonate_service_account=sa_email,
+    )
+
+    mock_auth_default.assert_called_once_with(
+        scopes=['https://www.googleapis.com/auth/cloud-platform']
+    )
+    self.assertIs(creds, mock_impersonated_creds.return_value)
+    mock_impersonated_creds.assert_called_once_with(
+        source_credentials=mock.ANY,
+        target_principal=sa_email,
+        target_scopes=['https://www.googleapis.com/auth/content'],
+    )
+    passed_source_creds = mock_impersonated_creds.call_args.kwargs[
+        'source_credentials'
+    ]
+    self.assertEqual(
+        passed_source_creds.quota_project_id, 'my-gcp-project'
+    )
+
+  @mock.patch.object(impersonated_credentials, 'Credentials', autospec=True)
+  @mock.patch('google.auth.default')
+  def test_get_credentials_impersonate_prefers_sa_project_over_adc_quota(
+      self, mock_auth_default, mock_impersonated_creds
+  ):
+    """Verifies SA project overrides an unrelated local ADC quota project."""
+    source_creds = oauth_credentials.Credentials(
+        token='src-token', quota_project_id='unrelated-dev-proj'
+    )
+    mock_auth_default.return_value = (source_creds, 'unrelated-dev-proj')
+
+    sa_email = 'my-sa@target-prod-proj.iam.gserviceaccount.com'
+    creds = register_gcp.get_credentials(
+        epath.Path('/does/not/exist/secrets.json'),
+        epath.Path('/does/not/exist/refresh.txt'),
+        impersonate_service_account=sa_email,
+    )
+
+    self.assertIs(creds, mock_impersonated_creds.return_value)
+    mock_impersonated_creds.assert_called_once_with(
+        source_credentials=mock.ANY,
+        target_principal=sa_email,
+        target_scopes=['https://www.googleapis.com/auth/content'],
+    )
+    passed_source_creds = mock_impersonated_creds.call_args.kwargs[
+        'source_credentials'
+    ]
+    self.assertEqual(
+        passed_source_creds.quota_project_id, 'target-prod-proj'
+    )
+
+  @mock.patch.object(impersonated_credentials, 'Credentials', autospec=True)
+  @mock.patch('google.auth.default')
+  def test_get_credentials_impersonate_explicit_quota_project(
+      self, mock_auth_default, mock_impersonated_creds
+  ):
+    """Verifies explicit --quota_project overrides ADC and inferred project."""
+    source_creds = oauth_credentials.Credentials(
+        token='src-token', quota_project_id='existing-quota-proj'
+    )
+    mock_auth_default.return_value = (source_creds, 'default-proj')
+
+    sa_email = 'my-sa@other-proj.iam.gserviceaccount.com'
+    creds = register_gcp.get_credentials(
+        epath.Path('/does/not/exist/secrets.json'),
+        epath.Path('/does/not/exist/refresh.txt'),
+        impersonate_service_account=sa_email,
+        quota_project='explicit-quota-proj',
+    )
+
+    self.assertIs(creds, mock_impersonated_creds.return_value)
+    mock_impersonated_creds.assert_called_once_with(
+        source_credentials=mock.ANY,
+        target_principal=sa_email,
+        target_scopes=['https://www.googleapis.com/auth/content'],
+    )
+    passed_source_creds = mock_impersonated_creds.call_args.kwargs[
+        'source_credentials'
+    ]
+    self.assertEqual(
+        passed_source_creds.quota_project_id, 'explicit-quota-proj'
+    )
 
   @mock.patch.object(merchant_accounts_v1.DeveloperRegistrationServiceClient,
                      'register_gcp')
@@ -121,6 +225,23 @@ class RegisterGcpTest(absltest.TestCase):
     expected_request = merchant_accounts_v1.RegisterGcpRequest(
         name=f'accounts/{account_id}/developerRegistration',
         developer_email=developer_email,
+    )
+    mock_register_gcp.assert_called_once_with(request=expected_request)
+
+  @mock.patch.object(merchant_accounts_v1.DeveloperRegistrationServiceClient,
+                     'register_gcp')
+  def test_register_gcp_project_without_developer_email(
+      self, mock_register_gcp
+  ):
+    """Verifies register_gcp succeeds when developer_email is omitted."""
+    mock_creds = mock.create_autospec(credentials.Credentials, instance=True)
+    account_id = '123456789'
+    mock_register_gcp.return_value = mock.Mock()
+
+    register_gcp.register_gcp_project(account_id, None, mock_creds)
+
+    expected_request = merchant_accounts_v1.RegisterGcpRequest(
+        name=f'accounts/{account_id}/developerRegistration',
     )
     mock_register_gcp.assert_called_once_with(request=expected_request)
 
@@ -158,13 +279,52 @@ class RegisterGcpTest(absltest.TestCase):
           register_gcp.app.UsageError, '--account_id is required.'):
           register_gcp.main([])
 
-  def test_main_missing_developer_email(self):
-    """Verifies the main function fails when developer_email flag is missing."""
+  def test_main_rejects_service_account_developer_email(self):
+    """Verifies main rejects service account emails in --developer_email."""
+    for email in (
+        'my-sa@my-project.iam.gserviceaccount.com',
+        '12345@apps.googleusercontent.com',
+    ):
+      with self.subTest(email=email):
+        with flagsaver.as_parsed(
+            account_id='123456789',
+            developer_email=email,
+        ):
+          with self.assertRaisesRegex(
+              register_gcp.app.UsageError,
+              'not a service account',
+          ):
+            register_gcp.main([])
 
-    with flagsaver.as_parsed(account_id='123456789', developer_email=''):
-      with self.assertRaisesRegex(register_gcp.app.UsageError,
-                                  '--developer_email is required.'):
-        register_gcp.main([])
+  @mock.patch.object(register_gcp, 'get_credentials')
+  @mock.patch.object(register_gcp, 'register_gcp_project')
+  def test_main_without_developer_email_and_with_impersonation(
+      self, mock_register_gcp_project, mock_get_credentials
+  ):
+    """Verifies main supports omitting --developer_email with SA impersonation."""
+    sa_email = 'my-sa@my-project.iam.gserviceaccount.com'
+    with flagsaver.as_parsed(
+        account_id='123456789',
+        developer_email='',
+        impersonate_service_account=sa_email,
+        quota_project='my-project',
+    ):
+      mock_creds = mock.create_autospec(credentials.Credentials, instance=True)
+      mock_get_credentials.return_value = mock_creds
+
+      register_gcp.main([])
+
+      mock_get_credentials.assert_called_once_with(
+          client_secrets_path=mock.ANY,
+          refresh_token_path=mock.ANY,
+          impersonate_service_account=sa_email,
+          quota_project='my-project',
+      )
+      mock_register_gcp_project.assert_called_once_with(
+          account_id='123456789',
+          developer_email=None,
+          creds=mock_creds,
+      )
 
   @mock.patch.object(register_gcp, 'get_credentials')
   @mock.patch.object(register_gcp, 'register_gcp_project')
@@ -178,7 +338,12 @@ class RegisterGcpTest(absltest.TestCase):
 
       register_gcp.main([])
 
-      mock_get_credentials.assert_called_once()
+      mock_get_credentials.assert_called_once_with(
+          client_secrets_path=mock.ANY,
+          refresh_token_path=mock.ANY,
+          impersonate_service_account=None,
+          quota_project=None,
+      )
       mock_register_gcp_project.assert_called_once_with(
           account_id='123456789',
           developer_email='admin@example.com',

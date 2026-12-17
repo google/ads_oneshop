@@ -25,6 +25,7 @@ py_library(
         "//acit/auth:oauth_lib",
         "@acit_deps//absl_py",
         "@acit_deps//etils",
+        "@acit_deps//google_auth",
         "@acit_deps//google_shopping_merchant_accounts",
     ],
 )
@@ -45,5 +46,6 @@ py_test(
         ":register_gcp_lib",
         "@acit_deps//absl_py",
         "@acit_deps//etils",
+        "@acit_deps//google_auth",
     ],
 )
