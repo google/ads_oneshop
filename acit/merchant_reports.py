@@ -54,13 +54,19 @@ def _check_market_insights(client: mr.ReportServiceClient, parent: str) -> bool:
     # If the call succeeds and we can fetch the first page, it's enabled.
     rows = list(pager)
     return len(rows) > 0
-  except gax_exceptions.PermissionDenied:
+  except (
+      gax_exceptions.PermissionDenied,
+      gax_exceptions.FailedPrecondition,
+      gax_exceptions.NotFound,
+  ) as e:
+    # Merchant API v1 returns FailedPrecondition (INVALID_STATE) when Market
+    # Insights is not enabled for the account, and PermissionDenied when the
+    # caller lacks reporting access.
     logging.info(
-        'Market Insights query returned PermissionDenied for %s', parent
+        'Market Insights not available for %s (%s); treating as disabled',
+        parent,
+        type(e).__name__,
     )
-    return False
-  except Exception as e:  # pylint: disable=broad-exception-caught
-    logging.warning('Market Insights query failed for %s: %s', parent, e)
     return False
 
 
@@ -89,13 +95,12 @@ def _list_structured_data_issues(
     )
     for row in pager:
       yield row.product_view
-  except gax_exceptions.PermissionDenied:
+  except (gax_exceptions.PermissionDenied, gax_exceptions.NotFound) as e:
     logging.info(
-        'ProductView query returned PermissionDenied for %s', parent
+        'ProductView query not accessible for %s (%s); skipping',
+        parent,
+        type(e).__name__,
     )
-    return
-  except Exception as e:  # pylint: disable=broad-exception-caught
-    logging.warning('ProductView query failed for %s: %s', parent, e)
     return
 
 
@@ -119,40 +124,47 @@ def download_reports(
     output_file.parent.mkdir(parents=True, exist_ok=True)
 
     count = 0
-    with output_file.open('w') as f:
-      for pv in _list_structured_data_issues(client, parent):
-        msg = schema_pb2.ReportsSettings()
-        msg.account_id = int(account_id)
-        msg.has_market_insights = has_market_insights
-        pv_dict = json_format.MessageToDict(
-            mr.ProductView.pb(pv),
-            preserving_proto_field_name=True,
-            always_print_fields_with_no_presence=True,
-        )
-        diag = msg.structured_data_issues.add()
-        json_format.ParseDict(pv_dict, diag, ignore_unknown_fields=True)
+    try:
+      with output_file.open('w') as f:
+        for pv in _list_structured_data_issues(client, parent):
+          msg = schema_pb2.ReportsSettings()
+          msg.account_id = int(account_id)
+          msg.has_market_insights = has_market_insights
+          pv_dict = json_format.MessageToDict(
+              mr.ProductView.pb(pv),
+              preserving_proto_field_name=True,
+              always_print_fields_with_no_presence=True,
+          )
+          diag = msg.structured_data_issues.add()
+          json_format.ParseDict(pv_dict, diag, ignore_unknown_fields=True)
 
-        record = json_format.MessageToDict(
-            msg,
-            preserving_proto_field_name=True,
-            always_print_fields_with_no_presence=True,
-        )
-        record[constants.METADATA_KEY] = {'accountId': account_id}
-        f.write(json.dumps(record) + '\n')
-        count += 1
+          record = json_format.MessageToDict(
+              msg,
+              preserving_proto_field_name=True,
+              always_print_fields_with_no_presence=True,
+          )
+          record[constants.METADATA_KEY] = {'accountId': account_id}
+          f.write(json.dumps(record) + '\n')
+          count += 1
 
-      if count == 0:
-        msg = schema_pb2.ReportsSettings()
-        msg.account_id = int(account_id)
-        msg.has_market_insights = has_market_insights
-        record = json_format.MessageToDict(
-            msg,
-            preserving_proto_field_name=True,
-            always_print_fields_with_no_presence=True,
-        )
-        record[constants.METADATA_KEY] = {'accountId': account_id}
-        f.write(json.dumps(record) + '\n')
-        count = 1
+        if count == 0:
+          msg = schema_pb2.ReportsSettings()
+          msg.account_id = int(account_id)
+          msg.has_market_insights = has_market_insights
+          record = json_format.MessageToDict(
+              msg,
+              preserving_proto_field_name=True,
+              always_print_fields_with_no_presence=True,
+          )
+          record[constants.METADATA_KEY] = {'accountId': account_id}
+          f.write(json.dumps(record) + '\n')
+          count = 1
+    except Exception:
+      try:
+        output_file.unlink(missing_ok=True)
+      except OSError:
+        logging.warning('Failed to clean up partial file %s', output_file)
+      raise
 
     return account_id, count
 
@@ -162,32 +174,10 @@ def download_reports(
         ex.submit(_process, aid): aid for aid in account_ids_list
     }
     for done in futures.as_completed(future_to_id):
-      aid = future_to_id[done]
-      try:
-        account_id, n = done.result()
-        total += n
-        if n:
-          logging.info('Wrote %d reports record(s) for %s', n, account_id)
-      except Exception as e:  # pylint: disable=broad-exception-caught
-        logging.warning('Failed to process reports for %s: %s', aid, e)
-
-  if total == 0 and account_ids_list:
-    account_id = account_ids_list[0]
-    output_file = (
-        epath.Path(mc_path) / account_id / 'reports' / 'rows.jsonlines'
-    )
-    output_file.parent.mkdir(parents=True, exist_ok=True)
-    msg = schema_pb2.ReportsSettings()
-    msg.account_id = int(account_id)
-    msg.has_market_insights = False
-    record = json_format.MessageToDict(
-        msg,
-        preserving_proto_field_name=True,
-        always_print_fields_with_no_presence=True,
-    )
-    record[constants.METADATA_KEY] = {'accountId': account_id}
-    with output_file.open('w') as f:
-      f.write(json.dumps(record) + '\n')
+      account_id, n = done.result()  # surface exceptions
+      total += n
+      if n:
+        logging.info('Wrote %d reports record(s) for %s', n, account_id)
 
   logging.info(
       'Merchant API reports: %d account(s) queried, %d record(s) written',
