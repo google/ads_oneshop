@@ -234,8 +234,17 @@ WITH
   ActivePromotions AS (
     SELECT
       CAST(P.account_id AS INT64) AS merchant_id,
-      LOGICAL_OR(ARRAY_LENGTH(P.promotions) > 0) AS has_merchant_promotions_enabled
+      LOGICAL_OR(ARRAY_LENGTH(P.promotions) > 0) AS has_merchant_promotions_enabled,
+      COUNTIF(
+        COALESCE(
+          SAFE.DATE(promo.attributes.promotion_effective_time_period.end_time),
+          SAFE.DATE(promo.attributes.promotion_effective_time_period.start_time),
+          SAFE.DATE(promo.attributes.promotion_display_time_period.end_time),
+          SAFE.DATE(promo.attributes.promotion_display_time_period.start_time)
+        ) >= DATE_SUB(CURRENT_DATE(), INTERVAL 365 DAY)
+      ) AS active_promotions_count
     FROM ${PROJECT_NAME}.${DATASET_NAME}.promotions AS P
+    LEFT JOIN UNNEST(P.promotions) AS promo
     GROUP BY 1
   ),
   Account AS (
@@ -264,6 +273,7 @@ WITH
       IFNULL(L.is_lia_ready_or_started, FALSE) AS is_lia_ready_or_started,
       IFNULL(L.is_lia_enabled, FALSE) AS is_lia_enabled,
       IFNULL(MP.has_merchant_promotions_enabled, FALSE) AS has_merchant_promotions_enabled,
+      IFNULL(MP.active_promotions_count, 0) AS active_promotions_count,
       IFNULL(AP.has_product_reviews_enabled, FALSE) AS has_product_reviews_enabled,
       IFNULL(AP.has_checkout_on_merchant_enabled, FALSE) AS has_checkout_on_merchant_enabled,
       IFNULL(AP.has_cwcd_implemented, FALSE) AS has_cwcd_implemented
@@ -436,6 +446,14 @@ WITH
     FROM Account
     WHERE NOT has_merchant_promotions_enabled
   ),
+  ActivePromotionsLastYear AS (
+    SELECT DISTINCT
+      merchant_id, aggregator_id,
+      'active promotions last year' AS metric_name,
+      'fewer than 5 active promotions in the last 365 days' AS data_quality_flag
+    FROM Account
+    WHERE active_promotions_count < 5
+  ),
   HasProductReviewsEnabled AS (
     SELECT DISTINCT
       merchant_id, aggregator_id,
@@ -512,6 +530,8 @@ WITH
     SELECT * FROM IsLiaEnabled
     UNION ALL
     SELECT * FROM HasMerchantPromotionsEnabled
+    UNION ALL
+    SELECT * FROM ActivePromotionsLastYear
     UNION ALL
     SELECT * FROM HasProductReviewsEnabled
     UNION ALL

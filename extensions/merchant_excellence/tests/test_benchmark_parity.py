@@ -25,6 +25,9 @@ _BENCHMARK_DETAILS_CSV = _REPO_ROOT / 'benchmark' / 'benchmark_details.csv'
 _ALL_METRICS_SQL = (
     _REPO_ROOT / 'extensions' / 'merchant_excellence' / 'all_metrics.sql'
 )
+_BENCHMARK_SCORES_SQL = (
+    _REPO_ROOT / 'extensions' / 'merchant_excellence' / 'benchmark_scores.sql'
+)
 
 _VALID_COMPARISON_TYPES = frozenset({'GREATER THAN', 'LESS THAN'})
 _VALID_METRIC_LEVELS = frozenset({'account', 'offer'})
@@ -37,8 +40,8 @@ def _read_csv_rows(path: pathlib.Path) -> list[dict[str, str]]:
     return list(csv.DictReader(f))
 
 
-def _extract_all_metrics_sql_names(sql_text: str) -> list[str]:
-  """Extracts metric_name literals from every CTE unioned in AllMetrics."""
+def _extract_all_metrics_ctes(sql_text: str) -> list[tuple[str, str, str]]:
+  """Extracts (cte_name, metric_name, cte_body) for every CTE in AllMetrics."""
   all_metrics_match = re.search(
       r'\bAllMetrics\s+AS\s*\((.*?)\)\s*,',
       sql_text,
@@ -68,25 +71,33 @@ def _extract_all_metrics_sql_names(sql_text: str) -> list[str]:
     )
     cte_bodies[name] = mex_section[start:end]
 
-  metric_names: list[str] = []
+  extracted: list[tuple[str, str, str]] = []
   for cte_name in unioned_ctes:
     if cte_name not in cte_bodies:
       raise AssertionError(
           f'CTE {cte_name!r} referenced in AllMetrics not found in'
           ' MEX_All_Metrics'
       )
+    body = cte_bodies[cte_name]
     matches = re.findall(
         r"'([^']+)'\s+AS\s+metric_name",
-        cte_bodies[cte_name],
+        body,
     )
     if len(matches) != 1:
       raise AssertionError(
           f'Expected exactly 1 metric_name literal in CTE {cte_name!r},'
           f' found {matches!r}'
       )
-    metric_names.append(matches[0])
+    extracted.append((cte_name, matches[0], body))
 
-  return metric_names
+  return extracted
+
+
+def _extract_all_metrics_sql_names(sql_text: str) -> list[str]:
+  """Extracts metric_name literals from every CTE unioned in AllMetrics."""
+  return [
+      metric_name for _, metric_name, _ in _extract_all_metrics_ctes(sql_text)
+  ]
 
 
 class BenchmarkParityTest(absltest.TestCase):
@@ -146,9 +157,22 @@ class BenchmarkParityTest(absltest.TestCase):
     )
 
   def test_benchmark_csv_fields_are_valid(self):
+    """Checks benchmark CSV fields are valid and values are in [0, 1]."""
     for row in _read_csv_rows(_BENCHMARK_VALUES_CSV):
       self.assertNotEmpty(row['metric_name'])
-      float(row['benchmark'])
+      benchmark = float(row['benchmark'])
+      self.assertGreaterEqual(
+          benchmark,
+          0.0,
+          f"Benchmark for {row['metric_name']!r} must be >= 0.0,"
+          f' got {benchmark}',
+      )
+      self.assertLessEqual(
+          benchmark,
+          1.0,
+          f"Benchmark for {row['metric_name']!r} must be <= 1.0,"
+          f' got {benchmark}',
+      )
 
     for row in _read_csv_rows(_BENCHMARK_DETAILS_CSV):
       self.assertNotEmpty(row['metric_name'])
@@ -156,6 +180,40 @@ class BenchmarkParityTest(absltest.TestCase):
       self.assertIn(row['metric_level'], _VALID_METRIC_LEVELS)
       self.assertIn(row['priority'], _VALID_PRIORITIES)
       self.assertIn(row['lia_metric'], _VALID_BOOL_STRINGS)
+
+  def test_account_level_metrics_emit_binary_one(self):
+    """Checks all account-level CTEs emit normalized 1 AS metric_value."""
+    account_metrics = {
+        row['metric_name']
+        for row in _read_csv_rows(_BENCHMARK_DETAILS_CSV)
+        if row['metric_level'] == 'account'
+    }
+    ctes_by_metric = {
+        metric_name: (cte_name, body)
+        for cte_name, metric_name, body in _extract_all_metrics_ctes(
+            _ALL_METRICS_SQL.read_text(encoding='utf-8')
+        )
+    }
+
+    for metric_name in sorted(account_metrics):
+      self.assertIn(metric_name, ctes_by_metric)
+      cte_name, body = ctes_by_metric[metric_name]
+      metric_value_exprs = re.findall(r'([^\n,]+)\s+AS\s+metric_value\b', body)
+      self.assertEqual(
+          [expr.strip() for expr in metric_value_exprs],
+          ['1'],
+          f'Account-level CTE {cte_name!r} ({metric_name!r}) must emit '
+          f'normalized `1 AS metric_value`, found {metric_value_exprs!r}',
+      )
+
+  def test_benchmark_scores_clamps_to_unit_interval(self):
+    """Checks benchmark_scores.sql clamps per-metric benchmarks to [0, 1]."""
+    sql_text = _BENCHMARK_SCORES_SQL.read_text(encoding='utf-8')
+    self.assertRegex(
+        sql_text,
+        r'LEAST\s*\(\s*1\.0\s*,\s*GREATEST\s*\(\s*0\.0\s*,',
+        'benchmark_scores.sql must clamp benchmark values to [0.0, 1.0]',
+    )
 
 
 if __name__ == '__main__':

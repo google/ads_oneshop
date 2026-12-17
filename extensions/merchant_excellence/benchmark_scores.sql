@@ -19,7 +19,15 @@ AS (
       SELECT
         REPLACE(D.priority, 'High/Low', 'Low') AS priority,
         TRUE AS lia_metric,
-        AVG(IF(D.comparison_type = 'LESS THAN', 1 - V.benchmark, V.benchmark)) AS avg_benchmark
+        AVG(
+          LEAST(
+            1.0,
+            GREATEST(
+              0.0,
+              IF(D.comparison_type = 'LESS THAN', 1 - V.benchmark, V.benchmark)
+            )
+          )
+        ) AS avg_benchmark
       FROM ${PROJECT_NAME}.${DATASET_NAME}.MEX_benchmark_values AS V
       INNER JOIN ${PROJECT_NAME}.${DATASET_NAME}.MEX_benchmark_details AS D
         ON V.metric_name = D.metric_name
@@ -28,7 +36,15 @@ AS (
       SELECT
         REPLACE(D.priority, 'High/Low', 'Low') AS priority,
         FALSE AS lia_metric,
-        AVG(IF(D.comparison_type = 'LESS THAN', 1 - V.benchmark, V.benchmark)) AS avg_benchmark
+        AVG(
+          LEAST(
+            1.0,
+            GREATEST(
+              0.0,
+              IF(D.comparison_type = 'LESS THAN', 1 - V.benchmark, V.benchmark)
+            )
+          )
+        ) AS avg_benchmark
       FROM ${PROJECT_NAME}.${DATASET_NAME}.MEX_benchmark_values AS V
       INNER JOIN ${PROJECT_NAME}.${DATASET_NAME}.MEX_benchmark_details AS D
         ON V.metric_name = D.metric_name

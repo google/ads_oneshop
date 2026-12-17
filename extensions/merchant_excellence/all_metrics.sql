@@ -2166,8 +2166,10 @@ WITH
       custom_label_4,
       brand,
       'active promotions last year' AS metric_name,
-      MAX(active_promotions_count) AS metric_value
+      1 AS metric_value
     FROM ${PROJECT_NAME}.${DATASET_NAME}._tmp_Products
+    WHERE
+      active_promotions_count >= 5
     GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13
   ),
   HasMarketInsights AS (

@@ -45,6 +45,7 @@ py_test(
     srcs = ["tests/test_benchmark_parity.py"],
     data = [
         "all_metrics.sql",
+        "benchmark_scores.sql",
         "//benchmark:benchmark_details.csv",
         "//benchmark:benchmark_values.csv",
     ],
