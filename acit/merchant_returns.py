@@ -71,10 +71,10 @@ def download_returns(
   client = ma.OnlineReturnPolicyServiceClient(credentials=credentials)
   account_ids_list = list(account_ids)
 
-  def _process(account_id: str) -> Tuple[str, int]:
+  def _process(account_id: str) -> Tuple[str, int, bool]:
     policies = _list_account_returns(client, account_id)
     if policies is None:
-      return account_id, 0
+      return account_id, 0, False
     msg = schema_pb2.ReturnPolicies()
     msg.account_id = int(account_id)
     for p in policies:
@@ -93,24 +93,25 @@ def download_returns(
     output_file.parent.mkdir(parents=True, exist_ok=True)
     with output_file.open('w') as f:
       f.write(json.dumps(record) + '\n')
-    return account_id, len(policies)
+    return account_id, len(policies), True
 
   total = 0
+  files_written = 0
   with futures.ThreadPoolExecutor(max_workers=max_workers) as ex:
     future_to_id = {
         ex.submit(_process, aid): aid for aid in account_ids_list
     }
     for done in futures.as_completed(future_to_id):
-      aid = future_to_id[done]
-      try:
-        account_id, n = done.result()
-        total += n
-        if n:
-          logging.info('Wrote %d return policy(ies) for %s', n, account_id)
-      except Exception as e:  # pylint: disable=broad-exception-caught
-        logging.warning('Failed to process return policies for %s: %s', aid, e)
+      account_id, n, wrote_file = done.result()  # surface exceptions
+      total += n
+      if wrote_file:
+        files_written += 1
+      if n:
+        logging.info('Wrote %d return policy(ies) for %s', n, account_id)
 
-  if total == 0 and account_ids_list:
+  if files_written == 0 and account_ids_list:
+    # All accounts were legitimately skipped (e.g., PermissionDenied). Write a
+    # single empty record so BigQuery GCS wildcard loads still match a file.
     account_id = account_ids_list[0]
     output_file = (
         epath.Path(mc_path) / account_id / 'returns' / 'rows.jsonlines'
