@@ -206,13 +206,35 @@ class BenchmarkParityTest(absltest.TestCase):
           f'normalized `1 AS metric_value`, found {metric_value_exprs!r}',
       )
 
-  def test_benchmark_scores_clamps_to_unit_interval(self):
-    """Checks benchmark_scores.sql clamps per-metric benchmarks to [0, 1]."""
+  def test_benchmark_scores_uses_fixed_sixty_percent_target(self):
+    """Checks benchmark_scores.sql outputs fixed 0.6 for both LIA rows."""
     sql_text = _BENCHMARK_SCORES_SQL.read_text(encoding='utf-8')
     self.assertRegex(
         sql_text,
-        r'LEAST\s*\(\s*1\.0\s*,\s*GREATEST\s*\(\s*0\.0\s*,',
-        'benchmark_scores.sql must clamp benchmark values to [0.0, 1.0]',
+        r'ARRAY\s*<\s*STRUCT\s*<\s*'
+        r'lia_metric\s+BOOL\s*,\s*'
+        r'lia_settings\s+STRING\s*,\s*'
+        r'benchmark_score\s+FLOAT64\s*>\s*>',
+        'benchmark_scores.sql must declare typed (lia_metric, lia_settings, '
+        'benchmark_score) inline table',
+    )
+    self.assertRegex(
+        sql_text,
+        r"\(\s*TRUE\s*,\s*'Uncheck this one to remove LIA metrics'\s*,\s*"
+        r'0\.6\s*\)',
+        'benchmark_scores.sql must emit fixed 0.6 for lia_metric=TRUE',
+    )
+    self.assertRegex(
+        sql_text,
+        r"\(\s*FALSE\s*,\s*'Check both to include LIA metrics'\s*,\s*"
+        r'0\.6\s*\)',
+        'benchmark_scores.sql must emit fixed 0.6 for lia_metric=FALSE',
+    )
+    self.assertNotIn(
+        'MEX_benchmark_values',
+        sql_text,
+        'benchmark_scores.sql should use the fixed 0.6 target rather than '
+        'averaging MEX_benchmark_values',
     )
 
 
